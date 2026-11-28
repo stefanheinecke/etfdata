@@ -40,7 +40,7 @@ export const etfService = {
     return api.get(`/etfs/${etfId}/performance`, { params: { from_date: fromDate, to_date: toDate } })
   },
   getExplanation(etfId) {
-    return api.get(`/etfs/${etfId}/explain`, { params: { brand: BRAND.name } })
+    return api.get(`/etfs/${etfId}/explain`)
   },
   deleteETF(etfId) {
     return api.delete(`/etfs/${etfId}`)

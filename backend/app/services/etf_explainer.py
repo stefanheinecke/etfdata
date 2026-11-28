@@ -2,7 +2,7 @@
 AI ETF Explainer
 Generates a plain-English explanation of a single ETF, strictly grounded in
 this ETF's own data already stored in the DB (metadata, holdings, allocations,
-GoETF Quality Score). No external knowledge about the fund/issuer is used —
+TrueETF Quality Score). No external knowledge about the fund/issuer is used —
 the LLM is instructed to rely only on the facts assembled below.
 
 Results are cached per ETF in the etf_explanations table and only regenerated
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.schemas import ETF, ETFExplanation
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot
-from app.services.scoring_service import compute_goetf_scores
+from app.services.scoring_service import compute_trueetf_scores
 
 OPENAI_MODEL = os.getenv("OPENAI_EXPLAIN_MODEL", "gpt-4o-mini")
 
@@ -29,7 +29,7 @@ or general market conditions.
 instead of guessing.
 4. Do not give investment advice or a buy/sell/hold recommendation.
 5. Write 3-5 short, plain-English paragraphs suitable for a retail investor: what the fund is, \
-what it holds and how concentrated/diversified it is, its cost and size, and what its GoETF \
+what it holds and how concentrated/diversified it is, its cost and size, and what its TrueETF \
 Quality Score reflects.
 """
 
@@ -90,28 +90,18 @@ def build_etf_context(db: Session, etf: ETF) -> str:
     else:
         lines.append("\nHoldings/allocation breakdown: unavailable for this asset class.")
 
-    score_rows = compute_goetf_scores(db, etf_ids=[etf.id])
+    score_rows = compute_trueetf_scores(db, etf_ids=[etf.id])
     score = score_rows[0] if score_rows else None
     if score and score.get("status") == "available":
-        lines.append(f"\nGoETF Quality Score: {score['goetf_score']}/10 (1 = very poor, 10 = excellent)")
+        lines.append(f"\nTrueETF Quality Score: {score['trueetf_score']}/10 (1 = very poor, 10 = excellent)")
         lines.append("Score components (equally weighted, 0-1 scale before scaling to 1-10):")
         for component, comp_score in score.get("metric_scores", {}).items():
             lines.append(f"  - {component}: {comp_score}")
     else:
         reason = score.get("reason") if score else "no score data"
-        lines.append(f"\nGoETF Quality Score: unavailable ({reason})")
+        lines.append(f"\nTrueETF Quality Score: unavailable ({reason})")
 
     return "\n".join(lines)
-
-
-def rebrand(text: str, brand_name: Optional[str]) -> str:
-    """Generated/cached text always says 'GoETF' (see SYSTEM_PROMPT/build_etf_context
-    above) regardless of which domain the request came from — substitute the
-    requesting site's actual brand name (see frontend/src/brand.js) at read time,
-    so cached text stays correct no matter which domain first generated it."""
-    if not brand_name or brand_name == "GoETF":
-        return text
-    return text.replace("GoETF", brand_name)
 
 
 def _load_cached(db: Session, etf_id) -> Optional[ETFExplanation]:

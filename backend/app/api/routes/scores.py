@@ -6,7 +6,7 @@ from app.db.database import get_db
 from app.core.auth import verify_api_key
 from app.schemas import APIKey
 from app.api.utils import resolve_etf
-from app.services.scoring_service import compute_goetf_scores
+from app.services.scoring_service import compute_trueetf_scores
 
 router = APIRouter(prefix="/scores", tags=["scores"])
 
@@ -18,7 +18,7 @@ async def get_etf_scores(
     api_key: APIKey = Depends(verify_api_key),
 ):
     """
-    GoETF Score for all ETFs (or a comma-separated ISIN subset).
+    TrueETF Score for all ETFs (or a comma-separated ISIN subset).
     Each ETF receives a 1-10 quality score based on six equally weighted
     holdings-concentration, diversification, and fund-size components.
     """
@@ -29,4 +29,4 @@ async def get_etf_scores(
         resolved = [resolve_etf(db, t) for t in isin_list]
         etf_ids = [e.id for e in resolved]
 
-    return compute_goetf_scores(db, etf_ids=etf_ids)
+    return compute_trueetf_scores(db, etf_ids=etf_ids)

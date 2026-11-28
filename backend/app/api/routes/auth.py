@@ -49,31 +49,20 @@ from app.schemas import (
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-_APP_NAME = "GoETF.ch API"
+_APP_NAME = "TrueETF.com API"
 _GOOGLE_SESSION_COOKIE = "web_session"
 _GOOGLE_SESSION_DAYS = 7
 _PENDING_EMAIL_COOKIE = "pending_email_session"
 
 
 def _confirmation_api_base_url() -> str:
-    frontend_url = os.getenv("FRONTEND_URL", "https://trueetf.com").strip()
-    frontend_host = (urlsplit(frontend_url).hostname or "").lower()
-    if frontend_host == "goetf.ch" or frontend_host.endswith(".goetf.ch"):
-        brand_api_url = "https://api.goetf.ch"
-    else:
-        brand_api_url = "https://api.trueetf.com"
-
     configured_url = os.getenv("API_BASE_URL", "").strip().rstrip("/")
     if not configured_url:
-        return brand_api_url
+        return "https://api.trueetf.com"
 
     configured_host = (urlsplit(configured_url).hostname or "").lower()
-    if configured_host in {
-        "etfdata-production.up.railway.app",
-        "api.goetf.ch",
-        "api.trueetf.com",
-    }:
-        return brand_api_url
+    if configured_host in {"etfdata-production.up.railway.app", "api.trueetf.com"}:
+        return "https://api.trueetf.com"
     return configured_url
 
 

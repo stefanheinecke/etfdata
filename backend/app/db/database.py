@@ -41,6 +41,32 @@ def init_db():
     Base.metadata.create_all(bind=engine)
     # Additive column migrations (idempotent via IF NOT EXISTS)
     with engine.connect() as conn:
+        conn.execute(text("""
+            DO $$ BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'etf_scores' AND column_name = 'goetf_score'
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'etf_scores' AND column_name = 'trueetf_score'
+                ) THEN
+                    ALTER TABLE etf_scores RENAME COLUMN goetf_score TO trueetf_score;
+                END IF;
+            END $$;
+        """))
+        conn.execute(text("""
+            UPDATE etf_scores
+            SET data = (
+                (data::jsonb - 'goetf_score')
+                || jsonb_build_object('trueetf_score', data::jsonb -> 'goetf_score')
+            )::json
+            WHERE data::jsonb ? 'goetf_score'
+        """))
+        conn.execute(text("""
+            UPDATE etf_explanations
+            SET text = replace(text, 'GoETF', 'TrueETF')
+            WHERE text LIKE '%GoETF%'
+        """))
         conn.execute(text("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS email VARCHAR(255)"))
         has_admin_column = conn.execute(text("""
             SELECT EXISTS (

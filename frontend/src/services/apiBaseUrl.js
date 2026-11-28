@@ -3,7 +3,6 @@ import { BRAND } from '../brand.js'
 const brandApiUrl = `https://api.${BRAND.domain}`
 const knownCrossSiteApiHosts = new Set([
   'etfdata-production.up.railway.app',
-  'api.goetf.ch',
   'api.trueetf.com',
 ])
 

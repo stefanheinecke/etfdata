@@ -19,49 +19,49 @@
         <p style="font-size:.8rem;color:var(--text-muted);margin:.2rem 0 0">Absolute quality score against fixed benchmarks, independent of ETF universe size.</p>
         <button class="meth-link" @click="navigateTo('methodology')">How is this calculated?</button>
       </div>
-      <button class="btn btn-outline" style="font-size:.875rem;margin-left:auto" @click="runGoetfScores" :disabled="goetfLoading">
-        {{ goetfLoading ? 'Loading…' : 'Recalculate' }}
+      <button class="btn btn-outline" style="font-size:.875rem;margin-left:auto" @click="loadScores" :disabled="scoresLoading">
+        {{ scoresLoading ? 'Loading…' : 'Recalculate' }}
       </button>
     </div>
 
-    <div v-if="goetfError" class="error-box" style="margin-bottom:1rem">{{ goetfError }}</div>
+    <div v-if="scoresError" class="error-box" style="margin-bottom:1rem">{{ scoresError }}</div>
 
-    <div v-if="goetfResult" class="card" style="padding:0;overflow:hidden">
+    <div v-if="scoresResult" class="card" style="padding:0;overflow:hidden">
       <div style="padding:.75rem 1.25rem;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
-        <h3 class="card-title" style="margin:0">{{ goetfSorted.length }} ETF{{ goetfSorted.length !== 1 ? 's' : '' }}</h3>
+        <h3 class="card-title" style="margin:0">{{ sortedScores.length }} ETF{{ sortedScores.length !== 1 ? 's' : '' }}</h3>
         <span style="font-size:.75rem;color:var(--text-muted)">Click column header to sort</span>
       </div>
       <div class="table-wrap">
         <table class="risk-table">
           <thead>
             <tr>
-              <th class="sortable-th" @click="toggleGoetfSort('goetf_score')">
+              <th class="sortable-th" @click="toggleScoresSort('trueetf_score')">
                 <span class="col-label" :data-tip="`Absolute quality score (1-10) based on fixed reference ranges for each metric.`">Score <span class="col-i">i</span></span>
-                <span class="sort-arrow">{{ goetfSortKey==='goetf_score' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span>
+                <span class="sort-arrow">{{ scoresSortKey==='trueetf_score' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span>
               </th>
-              <th class="sortable-th" @click="toggleGoetfSort('ticker')">Ticker <span class="sort-arrow">{{ goetfSortKey==='ticker' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('ticker')">Ticker <span class="sort-arrow">{{ scoresSortKey==='ticker' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
               <th>Name</th>
-              <th class="sortable-th" @click="toggleGoetfSort('hhi')">HHI <span class="sort-arrow">{{ goetfSortKey==='hhi' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
-              <th class="sortable-th" @click="toggleGoetfSort('geo_div')">Country Div <span class="sort-arrow">{{ goetfSortKey==='geo_div' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
-              <th class="sortable-th" @click="toggleGoetfSort('sector_div')">Sector Div <span class="sort-arrow">{{ goetfSortKey==='sector_div' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
-              <th class="sortable-th" @click="toggleGoetfSort('currency_div')">Currency Div <span class="sort-arrow">{{ goetfSortKey==='currency_div' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
-              <th class="sortable-th" @click="toggleGoetfSort('fund_size_usd')">Fund Size <span class="sort-arrow">{{ goetfSortKey==='fund_size_usd' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
-              <th class="sortable-th" @click="toggleGoetfSort('num_holdings')">Holdings <span class="sort-arrow">{{ goetfSortKey==='num_holdings' ? (goetfSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('hhi')">HHI <span class="sort-arrow">{{ scoresSortKey==='hhi' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('geo_div')">Country Div <span class="sort-arrow">{{ scoresSortKey==='geo_div' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('sector_div')">Sector Div <span class="sort-arrow">{{ scoresSortKey==='sector_div' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('currency_div')">Currency Div <span class="sort-arrow">{{ scoresSortKey==='currency_div' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('fund_size_usd')">Fund Size <span class="sort-arrow">{{ scoresSortKey==='fund_size_usd' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
+              <th class="sortable-th" @click="toggleScoresSort('num_holdings')">Holdings <span class="sort-arrow">{{ scoresSortKey==='num_holdings' ? (scoresSortDir==='asc'?'↑':'↓') : '' }}</span></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in goetfSorted" :key="row.etf_id" class="score-row" tabindex="0" @click="openETF(row)" @keydown.enter="openETF(row)" @keydown.space.prevent="openETF(row)">
+            <tr v-for="row in sortedScores" :key="row.etf_id" class="score-row" tabindex="0" @click="openETF(row)" @keydown.enter="openETF(row)" @keydown.space.prevent="openETF(row)">
               <td>
                 <div class="score-cell">
-                  <template v-if="row.goetf_score != null">
-                    <span class="score-badge" :class="scoreBadgeClass(row.goetf_score)" :title="row.missing_components?.length ? `Calculated without: ${row.missing_components.join(', ')}` : 'All six components available'">{{ row.goetf_score.toFixed(1) }}</span>
+                  <template v-if="row.trueetf_score != null">
+                    <span class="score-badge" :class="scoreBadgeClass(row.trueetf_score)" :title="row.missing_components?.length ? `Calculated without: ${row.missing_components.join(', ')}` : 'All six components available'">{{ row.trueetf_score.toFixed(1) }}</span>
                     <button class="score-info-btn" type="button" :aria-label="`Show ${row.isin} Quality Score calculation`" @click.stop="showScoreDetail(row)" @keydown.stop>i</button>
                   </template>
                   <span v-else class="score-badge score-na" :title="row.reason || 'Required data unavailable'">N/A</span>
                 </div>
               </td>
               <td><strong style="color:var(--green-600)">{{ row.isin }}</strong></td>
-              <td style="font-size:.8rem;color:var(--text-muted);max-width:220px"><div>{{ row.name }}</div><small>{{ row.asset_class || 'Unknown' }}</small><div v-if="row.goetf_score == null">{{ row.reason || 'Required data unavailable' }}</div></td>
+              <td style="font-size:.8rem;color:var(--text-muted);max-width:220px"><div>{{ row.name }}</div><small>{{ row.asset_class || 'Unknown' }}</small><div v-if="row.trueetf_score == null">{{ row.reason || 'Required data unavailable' }}</div></td>
               <td :class="hhiClass(row.hhi)">{{ row.hhi != null ? row.hhi.toFixed(0) : '—' }}</td>
               <td :class="geodivClass(row.geo_div)">{{ row.geo_div != null ? (row.geo_div * 100).toFixed(1) + '%' : '—' }}</td>
               <td :class="geodivClass(row.sector_div)">{{ row.sector_div != null ? (row.sector_div * 100).toFixed(1) + '%' : '—' }}</td>
@@ -81,7 +81,7 @@
         <div class="score-detail-head">
           <div>
             <p>{{ BRAND.name }} Quality Score</p>
-            <h2>{{ scoreDetail.isin }} <span>{{ scoreDetail.goetf_score.toFixed(1) }} / 10</span></h2>
+            <h2>{{ scoreDetail.isin }} <span>{{ scoreDetail.trueetf_score.toFixed(1) }} / 10</span></h2>
           </div>
           <button class="score-detail-close" type="button" aria-label="Close calculation details" @click="closeScoreDetail">×</button>
         </div>
@@ -96,7 +96,7 @@
           <span>Equal-weight average</span>
           <strong>{{ scoreDetailAverage.toFixed(3) }}</strong>
           <span>1 + ({{ scoreDetailAverage.toFixed(3) }} × 9)</span>
-          <strong>{{ scoreDetail.goetf_score.toFixed(1) }} / 10</strong>
+          <strong>{{ scoreDetail.trueetf_score.toFixed(1) }} / 10</strong>
         </div>
         <p v-if="scoreDetail.missing_components?.length" class="score-detail-missing">Not included because data is unavailable: {{ scoreDetail.missing_components.map(componentLabel).join(', ') }}.</p>
       </section>
@@ -114,11 +114,11 @@ const hasApiKey = inject('hasAuth', ref(!!localStorage.getItem('api_key')))
 const navigateTo = inject('navigateTo')
 const navigateToETF = inject('navigateToETF')
 
-const goetfLoading = ref(false)
-const goetfResult = ref(null)
-const goetfError = ref('')
-const goetfSortKey = ref('goetf_score')
-const goetfSortDir = ref('desc')
+const scoresLoading = ref(false)
+const scoresResult = ref(null)
+const scoresError = ref('')
+const scoresSortKey = ref('trueetf_score')
+const scoresSortDir = ref('desc')
 const scoreDetail = ref(null)
 
 const COMPONENT_LABELS = {
@@ -130,22 +130,22 @@ const COMPONENT_LABELS = {
   num_holdings: 'Number of Holdings',
 }
 
-const goetfSorted = computed(() => {
-  if (!goetfResult.value) return []
-  return goetfResult.value
-    .filter(row => row.goetf_score != null)
+const sortedScores = computed(() => {
+  if (!scoresResult.value) return []
+  return scoresResult.value
+    .filter(row => row.trueetf_score != null)
     .sort((a, b) => {
-      let va = a[goetfSortKey.value], vb = b[goetfSortKey.value]
-      if (va === null || va === undefined) va = goetfSortDir.value === 'asc' ? Infinity : -Infinity
-      if (vb === null || vb === undefined) vb = goetfSortDir.value === 'asc' ? Infinity : -Infinity
-      if (typeof va === 'string') return goetfSortDir.value === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va)
-      return goetfSortDir.value === 'asc' ? va - vb : vb - va
+      let va = a[scoresSortKey.value], vb = b[scoresSortKey.value]
+      if (va === null || va === undefined) va = scoresSortDir.value === 'asc' ? Infinity : -Infinity
+      if (vb === null || vb === undefined) vb = scoresSortDir.value === 'asc' ? Infinity : -Infinity
+      if (typeof va === 'string') return scoresSortDir.value === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va)
+      return scoresSortDir.value === 'asc' ? va - vb : vb - va
     })
 })
 
-function toggleGoetfSort(key) {
-  if (goetfSortKey.value === key) goetfSortDir.value = goetfSortDir.value === 'asc' ? 'desc' : 'asc'
-  else { goetfSortKey.value = key; goetfSortDir.value = 'desc' }
+function toggleScoresSort(key) {
+  if (scoresSortKey.value === key) scoresSortDir.value = scoresSortDir.value === 'asc' ? 'desc' : 'asc'
+  else { scoresSortKey.value = key; scoresSortDir.value = 'desc' }
 }
 
 function openETF(row) {
@@ -189,17 +189,17 @@ const scoreDetailAverage = computed(() => {
   return components.length ? components.reduce((sum, component) => sum + component.score, 0) / components.length : 0
 })
 
-async function runGoetfScores() {
-  goetfLoading.value = true
-  goetfError.value = ''
-  goetfResult.value = null
+async function loadScores() {
+  scoresLoading.value = true
+  scoresError.value = ''
+  scoresResult.value = null
   try {
     const r = await scoreService.getEtfScores([])
-    goetfResult.value = r.data
+    scoresResult.value = r.data
   } catch (e) {
-    goetfError.value = e.response?.data?.detail || e.message
+    scoresError.value = e.response?.data?.detail || e.message
   } finally {
-    goetfLoading.value = false
+    scoresLoading.value = false
   }
 }
 
@@ -213,7 +213,7 @@ function formatFundSize(usd) {
   return `$${usd.toFixed(0)}`
 }
 
-onMounted(runGoetfScores)
+onMounted(loadScores)
 </script>
 
 <style scoped>

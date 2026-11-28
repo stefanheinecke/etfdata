@@ -52,27 +52,27 @@ def auth_db():
 
 
 @pytest.mark.parametrize(
-    ("frontend_url", "configured_api_url", "expected_api_url"),
+    ("configured_api_url", "expected_api_url"),
     [
         (
-            "https://trueetf.com",
             "https://etfdata-production.up.railway.app",
             "https://api.trueetf.com",
         ),
         (
-            "https://www.goetf.ch",
             "",
-            "https://api.goetf.ch",
+            "https://api.trueetf.com",
+        ),
+        (
+            "https://api.test.example",
+            "https://api.test.example",
         ),
     ],
 )
-def test_confirmation_api_base_url_uses_brand_domain(
+def test_confirmation_api_base_url_uses_trueetf_domain(
     monkeypatch,
-    frontend_url,
     configured_api_url,
     expected_api_url,
 ):
-    monkeypatch.setenv("FRONTEND_URL", frontend_url)
     monkeypatch.setenv("API_BASE_URL", configured_api_url)
 
     assert auth._confirmation_api_base_url() == expected_api_url

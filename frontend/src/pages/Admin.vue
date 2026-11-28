@@ -111,7 +111,7 @@
             <button class="btn btn-outline" style="width:100%" @click="triggerRecalculateScores" :disabled="!adminVerified || scoresLoading">
               {{ scoresLoading ? 'Recalculating…' : '🧮 Recalculate All Scores' }}
             </button>
-            <p style="font-size:.75rem;color:var(--text-muted);margin-top:.3rem">GoETF Quality Scores are cached per ETF. Run this after holdings, allocation, or fund size data changes to refresh them.</p>
+            <p style="font-size:.75rem;color:var(--text-muted);margin-top:.3rem">TrueETF Quality Scores are cached per ETF. Run this after holdings, allocation, or fund size data changes to refresh them.</p>
           </div>
         </div>
         <div v-if="refreshPricesResult" class="success-msg" style="margin-top:.75rem">{{ refreshPricesResult }}</div>

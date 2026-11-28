@@ -1,13 +1,13 @@
 """
-GoETF Scoring Service
-Computes individual ETF GoETF Scores (1–10) and Portfolio GoETF Scores.
+TrueETF Scoring Service
+Computes individual ETF TrueETF Scores (1–10) and Portfolio TrueETF Scores.
 
 Individual score = equally weighted absolute quality score across 6 structural
 metrics: Holdings HHI, Country Diversity, Sector Diversity, Currency Diversity,
 Fund Size, and Number of Holdings. Price-history based metrics are intentionally
 excluded for now.
 
-Scores are cached per ETF in the etf_scores table (see compute_goetf_scores)
+Scores are cached per ETF in the etf_scores table (see compute_trueetf_scores)
 so repeat requests don't recompute holdings/allocation snapshots every time.
 
 Portfolio score = weighted avg base − overlap penalty + allocation bonus
@@ -52,7 +52,7 @@ SCORE_RANGES = {
 # ---------------------------------------------------------------------------
 def _compute_raw_metrics(db: Session, etf: ETF) -> Optional[Dict]:
     """
-    Compute the 6 GoETF Quality Score metrics from existing DB tables.
+    Compute the 6 TrueETF Quality Score metrics from existing DB tables.
     Returns None if the asset class doesn't support equity-style holdings analytics.
     """
     if not equity_analytics_supported(etf.asset_class):
@@ -122,7 +122,7 @@ def _score_one_etf(db: Session, etf: ETF) -> Dict:
     raw = _compute_raw_metrics(db, etf)
     if raw is None:
         return {
-            "goetf_score": None, "insufficient_data": True, "status": "unavailable",
+            "trueetf_score": None, "insufficient_data": True, "status": "unavailable",
             "reason": "Unsupported asset class for equity scoring",
         }
 
@@ -132,7 +132,7 @@ def _score_one_etf(db: Session, etf: ETF) -> Dict:
 
     if len(metric_scores) != len(SCORE_COMPONENTS):
         return {
-            "goetf_score": None, "insufficient_data": True, "status": "unavailable",
+            "trueetf_score": None, "insufficient_data": True, "status": "unavailable",
             "reason": "Missing or unreliable score components: " + ", ".join(missing_components),
             **raw,
             "available_components": available_components,
@@ -141,7 +141,7 @@ def _score_one_etf(db: Session, etf: ETF) -> Dict:
 
     raw_score = sum(metric_scores.values()) / len(SCORE_COMPONENTS)
     return {
-        "goetf_score": round(1.0 + raw_score * 9.0, 1),
+        "trueetf_score": round(1.0 + raw_score * 9.0, 1),
         "status": "available", "reason": None, "insufficient_data": False,
         **raw,
         "metric_scores": {m: round(v, 3) for m, v in metric_scores.items()},
@@ -157,7 +157,7 @@ def _store_score(db: Session, etf_id: UUID, payload: Dict) -> datetime:
     if row is None:
         row = ETFScore(etf_id=etf_id)
         db.add(row)
-    row.goetf_score = payload.get("goetf_score")
+    row.trueetf_score = payload.get("trueetf_score")
     row.status = payload["status"]
     row.data = payload
     row.calculated_at = now
@@ -166,15 +166,15 @@ def _store_score(db: Session, etf_id: UUID, payload: Dict) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Public API: compute_goetf_scores
+# Public API: compute_trueetf_scores
 # ---------------------------------------------------------------------------
-def compute_goetf_scores(
+def compute_trueetf_scores(
     db: Session,
     etf_ids: Optional[List[UUID]] = None,
     force_recalculate: bool = False,
 ) -> List[Dict]:
     """
-    Compute GoETF Score for all ETFs (or a UUID-filtered subset).
+    Compute TrueETF Score for all ETFs (or a UUID-filtered subset).
     Cached results are reused unless force_recalculate=True (used by the admin
     "Recalculate All Scores" action) or no cache entry exists yet for an ETF.
     Returns list sorted by score descending (None scores last).
@@ -210,7 +210,7 @@ def compute_goetf_scores(
             **payload,
         })
 
-    results.sort(key=lambda x: x.get("goetf_score") or 0, reverse=True)
+    results.sort(key=lambda x: x.get("trueetf_score") or 0, reverse=True)
     return results
 
 
@@ -222,8 +222,8 @@ def compute_portfolio_score(
     portfolio: List[Dict],   # [{"etf_id": str(UUID), "weight": float}, ...]
 ) -> Dict:
     """
-    GoETF Portfolio Score.
-      base          = Σ w_i * goetf_score_i
+    TrueETF Portfolio Score.
+      base          = Σ w_i * trueetf_score_i
       overlap_penalty = weighted avg pairwise weight_overlap * 2  (max 2 pts)
       allocation_bonus= max(0, portfolio_geo_div − avg_individual_geo_div)  (0–1 pt)
       final         = clamp(base − penalty + bonus, 1, 10)
@@ -237,8 +237,8 @@ def compute_portfolio_score(
     total_w = sum(p["weight"] for p in active)
 
     # Individual ETF scores used to calculate the portfolio base score.
-    all_scores = compute_goetf_scores(db)
-    score_map = {s["etf_id"]: s.get("goetf_score") for s in all_scores}
+    all_scores = compute_trueetf_scores(db)
+    score_map = {s["etf_id"]: s.get("trueetf_score") for s in all_scores}
     geo_map = {s["etf_id"]: s.get("geo_div") for s in all_scores}
     isin_map = {s["etf_id"]: s["isin"] for s in all_scores}
 

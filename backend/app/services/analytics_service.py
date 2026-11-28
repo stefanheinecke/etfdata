@@ -440,9 +440,9 @@ class AnalyticsService:
         score_map = {}
         candidates = []
         if include_replacements:
-            from app.services.scoring_service import compute_goetf_scores
-            all_scores = compute_goetf_scores(db)
-            score_map = {s["etf_id"]: s.get("goetf_score") for s in all_scores}
+            from app.services.scoring_service import compute_trueetf_scores
+            all_scores = compute_trueetf_scores(db)
+            score_map = {s["etf_id"]: s.get("trueetf_score") for s in all_scores}
 
         etf_ids = list(dict.fromkeys(UUID(str(p["etf_id"])) for p in portfolio))
         if include_replacements:
@@ -496,11 +496,11 @@ class AnalyticsService:
                         best_reduction = reduction
                         best = {"replace_etf_id": str(replaced.id), "replace_isin": replaced.isin,
                                 "replace_ter": float(replaced.ter) if replaced.ter is not None else None,
-                                "replace_goetf_score": score_map.get(str(replaced.id)),
+                                "replace_trueetf_score": score_map.get(str(replaced.id)),
                                 "candidate_etf_id": str(c.id), "candidate_isin": c.isin,
                                 "candidate_name": c.name, "candidate_provider": c.provider,
                                 "candidate_ter": float(c.ter) if c.ter is not None else None,
-                                "candidate_goetf_score": score_map.get(str(c.id)),
+                                "candidate_trueetf_score": score_map.get(str(c.id)),
                                 "new_overlap": round(new_ov, 1), "reduction": round(reduction, 1)}
 
                 suggestions.append({

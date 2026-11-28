@@ -1,4 +1,4 @@
-"""MCP server for GoETF — lists available ETFs via the public API."""
+"""MCP server for TrueETF — lists available ETFs via the public API."""
 import os
 import contextvars
 import httpx
@@ -6,7 +6,7 @@ import uvicorn
 from mcp.server import MCPServer
 from starlette.middleware.base import BaseHTTPMiddleware
 
-API_BASE_URL = os.getenv("GOETF_API_URL", "http://localhost:8000")
+API_BASE_URL = os.getenv("TRUEETF_API_URL", "http://localhost:8000")
 PORT = int(os.getenv("PORT", 8080))
 
 # Holds the caller API key for the duration of each request
@@ -57,12 +57,12 @@ async def list_etfs_impl(provider: str = None, limit: int = 50) -> str:
 
 
 def main():
-    mcp = MCPServer(name="goetf-mcp", title="GoETF", description="List ETFs in GoETF database. Requires a GoETF API key.", version="1.0.0")
+    mcp = MCPServer(name="trueetf-mcp", title="TrueETF", description="List ETFs in TrueETF database. Requires a TrueETF API key.", version="1.0.0")
 
     @mcp.tool()
     async def list_etfs(provider: str = None, limit: int = 50) -> str:
         """
-        List available ETFs in GoETF database.
+        List available ETFs in TrueETF database.
 
         Args:
             provider: Filter by provider (e.g. UBS, iShares)

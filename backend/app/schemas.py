@@ -95,12 +95,11 @@ class Performance(Base):
     )
 
 class ETFScore(Base):
-    """Cached GoETF Quality Score per ETF, so scores don't get recomputed on
-    every request. Refreshed via the admin 'Recalculate All Scores' action."""
+    """Cached TrueETF Quality Score per ETF."""
     __tablename__ = "etf_scores"
 
     etf_id = Column(PGUUID(as_uuid=True), ForeignKey("etfs.id", ondelete="CASCADE"), primary_key=True)
-    goetf_score = Column(Numeric(4, 1))
+    trueetf_score = Column(Numeric(4, 1))
     status = Column(String(20), nullable=False)  # "available" | "unavailable"
     data = Column(JSON, nullable=False)  # full metrics/score payload (see scoring_service.py)
     calculated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

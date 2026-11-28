@@ -319,12 +319,12 @@ def recalculate_scores_endpoint(
     _: None = Depends(verify_admin_secret),
 ):
     """
-    Force-recompute the GoETF Quality Score for every ETF and overwrite the
+    Force-recompute the TrueETF Quality Score for every ETF and overwrite the
     cached values in the etf_scores table. Normal /scores/etfs requests reuse
     the cache, so run this after holdings, allocation, or fund size data changes.
     """
-    from app.services.scoring_service import compute_goetf_scores
-    results = compute_goetf_scores(db, force_recalculate=True)
+    from app.services.scoring_service import compute_trueetf_scores
+    results = compute_trueetf_scores(db, force_recalculate=True)
     available = [r for r in results if r["status"] == "available"]
     return {
         "total": len(results),

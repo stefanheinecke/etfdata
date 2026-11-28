@@ -13,11 +13,11 @@ from uuid import UUID, uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from app.schemas import ETF, Holding, Allocation, Performance
+from app.schemas import ETF, Holding, Allocation, Performance, ETFScore
 from app.models import ETFResponse, ExposureRequest
 from app.services.asset_classes import normalize_asset_class, normalize_isin, normalize_bucket
 from app.services.analytics_service import AnalyticsService, _allocation_snapshot, _holdings_snapshot
-from app.services.scoring_service import compute_goetf_scores, compute_portfolio_score
+from app.services.scoring_service import compute_trueetf_scores, compute_portfolio_score
 
 DAY = date(2026, 9, 8)
 APPLE, MICROSOFT, NVIDIA = "US0378331005", "US5949181045", "US67066G1040"
@@ -61,7 +61,7 @@ class AssetResponseTests(unittest.TestCase):
 class AnalyticsDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
-        for model in (ETF, Holding, Allocation, Performance):
+        for model in (ETF, Holding, Allocation, Performance, ETFScore):
             model.__table__.create(self.engine)
         self.db = Session(self.engine)
         self.addCleanup(self.engine.dispose)
@@ -360,8 +360,8 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertIsNotNone(risk["volatility"])
         self.assertIsNone(risk["hhi"])
         self.assertEqual(risk["hhi_status"], "unavailable")
-        score = compute_goetf_scores(self.db)[0]
-        self.assertIsNone(score["goetf_score"])
+        score = compute_trueetf_scores(self.db)[0]
+        self.assertIsNone(score["trueetf_score"])
         self.assertEqual(score["status"], "unavailable")
         portfolio = compute_portfolio_score(self.db, self.portfolio(bond))
         self.assertIsNone(portfolio["portfolio_score"])
@@ -380,19 +380,24 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertAlmostEqual(risk["geo_div"], 1 - (0.6 ** 2 + 0.4 ** 2))
         self.assertEqual(risk["geo_div_status"], "available")
         self.assertEqual(risk["sector_div"], 0.0)
-        score = compute_goetf_scores(self.db, etf_ids=[fund.id])[0]
-        self.assertIsNone(score["goetf_score"])  # composite score still needs price history
+        score = compute_trueetf_scores(self.db, etf_ids=[fund.id])[0]
+        self.assertIsNone(score["trueetf_score"])  # composite score still needs price history
 
     def test_complete_scores_and_missing_component_not_fallback(self):
         good, bad = self.fund(), self.fund()
         for fund in (good, bad):
             self.prices(fund)
+            fund.fund_size = 1_000_000_000
+            fund.currency = "USD"
+            self.allocation(fund, "country", "US")
+            self.allocation(fund, "sector", "Technology")
+            self.allocation(fund, "currency", "USD")
         self.holding(good)
         self.holding(bad, None)
-        scores = {r["etf_id"]: r for r in compute_goetf_scores(self.db)}
+        scores = {r["etf_id"]: r for r in compute_trueetf_scores(self.db)}
         self.assertEqual(scores[str(good.id)]["status"], "available")
         self.assertEqual(scores[str(good.id)]["hhi"], 10000)
-        self.assertIsNone(scores[str(bad.id)]["goetf_score"])
+        self.assertIsNone(scores[str(bad.id)]["trueetf_score"])
         self.assertIn("hhi", scores[str(bad.id)]["missing_components"])
         portfolio = compute_portfolio_score(self.db, self.portfolio(good, bad))
         self.assertIsNone(portfolio["portfolio_score"])
@@ -401,8 +406,8 @@ class AnalyticsDatabaseTests(unittest.TestCase):
 
     def test_portfolio_rejects_unavailable_overlap_even_with_cached_scores(self):
         a, b = self.fund(), self.fund()
-        scores = [{"etf_id": str(f.id), "isin": f.isin, "goetf_score": 8, "geo_div": .5} for f in (a, b)]
-        with patch("app.services.scoring_service.compute_goetf_scores", return_value=scores):
+        scores = [{"etf_id": str(f.id), "isin": f.isin, "trueetf_score": 8, "geo_div": .5} for f in (a, b)]
+        with patch("app.services.scoring_service.compute_trueetf_scores", return_value=scores):
             result = compute_portfolio_score(self.db, self.portfolio(a, b))
         self.assertEqual(result["status"], "unavailable")
         self.assertIsNone(result["portfolio_score"])
@@ -411,7 +416,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
     def test_empty_subset_does_not_select_whole_catalog(self):
         self.fund()
         self.assertEqual(AnalyticsService.calculate_risk_metrics(self.db, etf_ids=[]), [])
-        self.assertEqual(compute_goetf_scores(self.db, etf_ids=[]), [])
+        self.assertEqual(compute_trueetf_scores(self.db, etf_ids=[]), [])
 
     def test_exposure_route_dates_and_warning_merge_for_single_and_pair(self):
         # Import route without constructing any configured production DB engine.

@@ -154,8 +154,6 @@ app = FastAPI(
 )
 
 _DEFAULT_CORS_ORIGINS = (
-    "https://goetf.ch",
-    "https://www.goetf.ch",
     "https://trueetf.com",
     "https://www.trueetf.com",
     "http://localhost:3000",

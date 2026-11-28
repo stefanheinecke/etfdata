@@ -170,7 +170,7 @@
           <div v-else-if="explanationError" class="empty-state"><p>{{ explanationError }}</p></div>
           <div v-else-if="explanation">
             <p class="ai-insight-note">
-              AI-generated summary based strictly on this ETF's data in our database (metadata, holdings, allocations, GoETF Quality Score). Not investment advice.
+              AI-generated summary based strictly on this ETF's data in our database (metadata, holdings, allocations, TrueETF Quality Score). Not investment advice.
             </p>
             <div class="ai-insight-text">
               <p v-for="(para, i) in explanation.text.split('\n\n').filter(Boolean)" :key="i">{{ para }}</p>

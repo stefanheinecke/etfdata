@@ -1,6 +1,6 @@
-# GoETF MCP Server
+# TrueETF MCP Server
 
-Simple MCP (Model Context Protocol) server that exposes GoETF ETF data via the public API.
+Simple MCP (Model Context Protocol) server that exposes TrueETF ETF data via the public API.
 
 ## Setup
 
@@ -11,8 +11,8 @@ pip install -r requirements.txt
 
 ### 2. Set environment variables
 ```bash
-export GOETF_API_URL=https://etfdata-production.up.railway.app
-export GOETF_API_KEY=your_api_key_here
+export TRUEETF_API_URL=https://etfdata-production.up.railway.app
+export TRUEETF_API_KEY=your_api_key_here
 ```
 
 ### 3. Run the server
@@ -22,13 +22,13 @@ python server.py
 
 ## Configuration
 
-- `GOETF_API_URL` (default: `http://localhost:8000`): Base URL of GoETF API
-- `GOETF_API_KEY` (optional): API key for authentication
+- `TRUEETF_API_URL` (default: `http://localhost:8000`): Base URL of TrueETF API
+- `TRUEETF_API_KEY` (optional): API key for authentication
 
 ## Tools
 
 ### `list_etfs`
-List available ETFs in the GoETF database.
+List available ETFs in the TrueETF database.
 
 **Parameters:**
 - `provider` (string, optional): Filter by provider (e.g., "UBS", "iShares")
@@ -49,12 +49,12 @@ Add to `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "goetf": {
+    "trueetf": {
       "command": "python",
       "args": ["/path/to/mcp-server/server.py"],
       "env": {
-        "GOETF_API_URL": "https://etfdata-production.up.railway.app",
-        "GOETF_API_KEY": "your_key_here"
+        "TRUEETF_API_URL": "https://etfdata-production.up.railway.app",
+        "TRUEETF_API_KEY": "your_key_here"
       }
     }
   }

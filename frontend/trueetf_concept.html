@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>GoETF — ETF Analysis that actually computes.</title>
+  <title>TrueETF — ETF Analysis that actually computes.</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
@@ -318,7 +318,7 @@
 <!-- ── Navigation ─────────────────────────────────────────── -->
 <nav class="navbar" id="navbar">
   <div class="nav-inner">
-    <a href="/" class="logo">Go<span>ETF</span></a>
+    <a href="/" class="logo">True<span>ETF</span></a>
     <ul class="nav-links">
       <li><a href="/etfs">ETF Explorer</a></li>
       <li><a href="/portfolio">Portfolio</a></li>
@@ -356,7 +356,7 @@
           <span class="badge badge-accent"><span class="live-dot"></span>Beta&ensp;·&ensp;<span id="etfCount">1,449</span> ETFs tracked</span>
         </div>
         <h1>ETF Analysis<br>that actually computes.</h1>
-        <p class="lead">GoETF scores every ETF with a weighted rating, reveals true portfolio overlap, and suggests simplifications. Real analysis instead of price lists.</p>
+        <p class="lead">TrueETF scores every ETF with a weighted rating, reveals true portfolio overlap, and suggests simplifications. Real analysis instead of price lists.</p>
         <div class="hero-actions">
           <a href="/etfs" class="btn btn-primary">ETF Explorer</a>
           <a href="/api-key" class="btn btn-outline">Get API Key</a>
@@ -376,7 +376,7 @@
             <!-- filled by JS -->
           </div>
           <div class="widget-footer">
-            <span>GoETF Score · 1 = very poor, 10 = excellent</span>
+            <span>TrueETF Score · 1 = very poor, 10 = excellent</span>
             <span>Live data</span>
           </div>
         </div>
@@ -392,7 +392,7 @@
       <div class="strip-icon">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
       </div>
-      <h3>GoETF Score</h3>
+      <h3>TrueETF Score</h3>
       <p>Every ETF receives an absolute 1–10 quality score based on risk-adjusted performance and diversification.</p>
     </div>
     <div class="strip-item animate-on-scroll">
@@ -400,7 +400,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
       </div>
       <h3>Overlap Analysis</h3>
-      <p>How much of your portfolio is in the exact same positions? GoETF shows you to the decimal.</p>
+      <p>How much of your portfolio is in the exact same positions? TrueETF shows you to the decimal.</p>
     </div>
     <div class="strip-item animate-on-scroll">
       <div class="strip-icon">
@@ -418,9 +418,9 @@
     <div class="score-grid">
       <!-- Explanation -->
       <div class="animate-on-scroll">
-        <p class="section-label">GoETF Score</p>
+        <p class="section-label">TrueETF Score</p>
         <h2>A score grounded in facts</h2>
-        <p class="mt-3" style="font-size:.95rem">Morningstar stars measure relative past performance within a category. The GoETF Score uses fixed quality benchmarks and calculates on an absolute basis, making apples-to-apples comparisons across all ETFs.</p>
+        <p class="mt-3" style="font-size:.95rem">Morningstar stars measure relative past performance within a category. The TrueETF Score uses fixed quality benchmarks and calculates on an absolute basis, making apples-to-apples comparisons across all ETFs.</p>
 
         <div class="score-pillars mt-6" id="pillars">
           <div class="pillar">
@@ -595,7 +595,7 @@
     <div class="overlap-intro animate-on-scroll">
       <p class="section-label light">Portfolio Overlap</p>
       <h2>Do you know what's really in your portfolio?</h2>
-      <p class="mt-3">Most investors hold 4–6 ETFs and think they're diversified. GoETF shows that up to 95% of their holdings are the exact same stocks.</p>
+      <p class="mt-3">Most investors hold 4–6 ETFs and think they're diversified. TrueETF shows that up to 95% of their holdings are the exact same stocks.</p>
     </div>
 
     <div class="animate-on-scroll">
@@ -638,7 +638,7 @@
     <div class="palette-header animate-on-scroll">
       <p class="section-label">Score Suite</p>
       <h2>A score for every strategy</h2>
-      <p class="mt-2" style="max-width:560px">Not every investor thinks alike. GoETF will offer a full suite of specialised scores.</p>
+      <p class="mt-2" style="max-width:560px">Not every investor thinks alike. TrueETF will offer a full suite of specialised scores.</p>
     </div>
     <div class="scores-scroll mt-8">
       <div class="score-type-card active">
@@ -648,7 +648,7 @@
             <path d="M3.8 13 C6 7 10 8 12.2 8 C14.5 8 17 3.5 16.8 3" stroke-dasharray="2.5 2" opacity=".6"/>
           </svg>
         </div>
-        <h3>GoETF Score</h3>
+        <h3>TrueETF Score</h3>
         <p>Weighted absolute quality score from diversification and concentration metrics.</p>
         <span class="badge badge-done">Available</span>
       </div>
@@ -724,7 +724,7 @@
           </div>
           <div class="api-point">
             <div class="api-point-dot"></div>
-            <p><strong>MCP server</strong> — use GoETF directly in Claude Desktop or any MCP-compatible client, no scraping or API code required.</p>
+            <p><strong>MCP server</strong> — use TrueETF directly in Claude Desktop or any MCP-compatible client, no scraping or API code required.</p>
           </div>
           <div class="api-point">
             <div class="api-point-dot"></div>
@@ -750,7 +750,7 @@
 <pre><span class="kw">import</span> requests
 
 API_KEY = <span class="st">"your_key_here"</span>
-BASE    = <span class="st">"https://api.goetf.ch/v1"</span>
+BASE    = <span class="st">"https://api.trueetf.com/v1"</span>
 
 <span class="cm"># Fetch ETF scores</span>
 r = requests.<span class="fn">get</span>(
@@ -771,7 +771,7 @@ overlap = r.<span class="fn">json</span>()
           </div>
           <div class="code-content" id="tab-js">
 <pre><span class="kw">const</span> API_KEY = <span class="st">"your_key_here"</span>;
-<span class="kw">const</span> BASE    = <span class="st">"https://api.goetf.ch/v1"</span>;
+<span class="kw">const</span> BASE    = <span class="st">"https://api.trueetf.com/v1"</span>;
 
 <span class="cm">// Fetch ETF scores</span>
 <span class="kw">const</span> scores = <span class="kw">await</span> <span class="fn">fetch</span>(<span class="st">`</span>${BASE}<span class="st">/scores/etfs`</span>, {
@@ -793,32 +793,32 @@ overlap = r.<span class="fn">json</span>()
           <div class="code-content" id="tab-curl">
 <pre><span class="cm"># Fetch ETF scores</span>
 <span class="fn">curl</span> -H <span class="st">"X-API-Key: your_key_here"</span> \
-     https://api.goetf.ch/v1/scores/etfs
+     https://api.trueetf.com/v1/scores/etfs
 
 <span class="cm"># Calculate portfolio overlap</span>
 <span class="fn">curl</span> -X POST \
      -H <span class="st">"X-API-Key: your_key_here"</span> \
      -H <span class="st">"Content-Type: application/json"</span> \
      -d <span class="st">'{"tickers":["SWDA","CSSPX","VUSA"]}'</span> \
-     https://api.goetf.ch/v1/analytics/overlap</pre>
+     https://api.trueetf.com/v1/analytics/overlap</pre>
           </div>
           <div class="code-content" id="tab-mcp">
 <pre><span class="cm">// claude_desktop_config.json</span>
 {
   <span class="st">"mcpServers"</span>: {
-    <span class="st">"goetf"</span>: {
+    <span class="st">"trueetf"</span>: {
       <span class="st">"command"</span>: <span class="st">"python"</span>,
       <span class="st">"args"</span>: [<span class="st">"/path/to/mcp-server/server.py"</span>],
       <span class="st">"env"</span>: {
-        <span class="st">"GOETF_API_URL"</span>: <span class="st">"https://api.goetf.ch"</span>,
-        <span class="st">"GOETF_API_KEY"</span>: <span class="st">"your_key_here"</span>
+        <span class="st">"TRUEETF_API_URL"</span>: <span class="st">"https://api.trueetf.com"</span>,
+        <span class="st">"TRUEETF_API_KEY"</span>: <span class="st">"your_key_here"</span>
       }
     }
   }
 }
 
 <span class="cm">// Then just ask Claude, in plain language:</span>
-<span class="cm">// "List the 20 largest iShares ETFs GoETF tracks"</span>
+<span class="cm">// "List the 20 largest iShares ETFs TrueETF tracks"</span>
 <span class="cm">// → Claude calls the list_etfs tool and answers directly in the chat.</span></pre>
           </div>
         </div>
@@ -846,11 +846,11 @@ overlap = r.<span class="fn">json</span>()
             </li>
             <li style="margin-bottom:1.5rem">
               <strong style="display:block;margin-bottom:.5rem">MCP Server Integration</strong>
-              <span style="font-size:.9rem;color:var(--text-muted)">Use GoETF directly in LLM workflows with our Model Context Protocol integration.</span>
+              <span style="font-size:.9rem;color:var(--text-muted)">Use TrueETF directly in LLM workflows with our Model Context Protocol integration.</span>
             </li>
             <li>
               <strong style="display:block;margin-bottom:.5rem">Feature Requests</strong>
-              <span style="font-size:.9rem;color:var(--text-muted)">Have an idea to make GoETF better? We'd love to hear it.</span>
+              <span style="font-size:.9rem;color:var(--text-muted)">Have an idea to make TrueETF better? We'd love to hear it.</span>
             </li>
           </ul>
         </div>
@@ -892,7 +892,7 @@ overlap = r.<span class="fn">json</span>()
     <div class="footer-inner">
       <div class="footer-top">
         <div class="footer-brand">
-          <div class="footer-logo">Go<span>ETF</span></div>
+          <div class="footer-logo">True<span>ETF</span></div>
           <p>ETF analysis for investors and developers. Not investment advice.</p>
         </div>
         <div class="footer-links">
@@ -924,8 +924,8 @@ overlap = r.<span class="fn">json</span>()
         </div>
       </div>
       <div class="footer-bottom">
-        <p>© 2026 GoETF.ch · Not investment advice · All data for informational purposes only.</p>
-        <a href="mailto:info@goetf.ch">info@goetf.ch</a>
+        <p>© 2026 TrueETF.com · Not investment advice · All data for informational purposes only.</p>
+        <a href="mailto:info@trueetf.com">info@trueetf.com</a>
       </div>
     </div>
   </div>
@@ -1131,7 +1131,7 @@ const API_BASE_URL = (() => {
   }
   
   // Home.vue replaces this brand-neutral API host with the current branded domain.
-  const apiUrl = 'https://api.goetf.ch';
+  const apiUrl = 'https://api.trueetf.com';
   console.log('🔧 Using production backend:', apiUrl);
   return apiUrl;
 })();
