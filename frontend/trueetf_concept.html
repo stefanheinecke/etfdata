@@ -106,6 +106,47 @@
       overflow: hidden;
       border: 1px solid var(--border);
     }
+    .widget-header { min-height: 48px; }
+    .hero-slides { padding: 18px 18px 10px; }
+    .hero-slide { min-height: 238px; }
+    .hero-slide[hidden] { display: none; }
+    .hero-slide-title { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 15px; }
+    .hero-slide-title strong { font-size: .88rem; }
+    .hero-slide-title span { color: var(--text-muted); font-size: .7rem; }
+    .exposure-list { display: flex; flex-direction: column; gap: 12px; }
+    .exposure-row { display: grid; grid-template-columns: 76px 1fr; gap: 2px 10px; align-items: center; }
+    .exposure-label { font-size: .73rem; font-weight: 600; }
+    .exposure-values { grid-column: 2; display: flex; gap: 8px; color: var(--text-muted); font-size: .64rem; white-space: nowrap; }
+    .exposure-track { height: 8px; display: flex; overflow: hidden; border-radius: 5px; background: #F3F4F6; }
+    .exposure-track span:nth-child(1) { background: var(--primary); }
+    .exposure-track span:nth-child(2) { background: var(--accent); }
+    .exposure-track span:nth-child(3) { background: #F59E0B; }
+    .exposure-track span:nth-child(4) { background: #94A3B8; }
+    .overlap-chart { display: flex; flex-direction: column; gap: 13px; }
+    .overlap-chart-row { display: grid; grid-template-columns: 108px 1fr; gap: 2px 10px; align-items: center; }
+    .overlap-chart-name { font-size: .69rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .overlap-chart-bars { display: grid; gap: 4px; }
+    .overlap-chart-track { height: 7px; background: #F3F4F6; border-radius: 4px; overflow: hidden; }
+    .overlap-chart-track span { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
+    .overlap-chart-track.sector span { background: var(--accent); }
+    .overlap-chart-key { display: flex; justify-content: space-between; grid-column: 2; color: var(--text-muted); font-size: .62rem; }
+    .overlap-chart-legend { display: flex; gap: 14px; color: var(--text-muted); font-size: .67rem; margin-top: 12px; }
+    .overlap-chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .overlap-chart-legend i { width: 8px; height: 8px; border-radius: 2px; background: var(--primary); }
+    .overlap-chart-legend span + span i { background: var(--accent); }
+    .hero-access-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .hero-access-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #F8FAFC; }
+    .hero-access-card h4 { margin-bottom: 8px; font-size: .72rem; color: var(--text-muted); }
+    .hero-access-card pre { overflow-wrap: anywhere; white-space: pre-wrap; color: #334155; font: .64rem/1.65 var(--mono); }
+    .hero-access-card .access-method { color: var(--accent-dk); font-weight: 700; }
+    .hero-carousel-controls { min-height: 42px; padding: 4px 14px; display: flex; align-items: center; justify-content: center; gap: 14px; border-top: 1px solid var(--border); }
+    .hero-carousel-arrow { width: 30px; height: 30px; border: 1px solid var(--border); border-radius: 50%; display: grid; place-items: center; background: #fff; color: var(--primary); cursor: pointer; }
+    .hero-carousel-arrow:hover { background: var(--bg); }
+    .hero-carousel-arrow svg { width: 14px; height: 14px; }
+    .hero-carousel-dots { display: flex; align-items: center; gap: 7px; }
+    .hero-carousel-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; background: #CBD5E1; cursor: pointer; }
+    .hero-carousel-dot[aria-current="true"] { width: 20px; border-radius: 5px; background: var(--accent-dk); }
+    @media (prefers-reduced-motion: reduce) { .hero-carousel-arrow, .hero-carousel-dot { transition: none; } }
     .widget-header {
       padding: 14px 18px; display: flex; align-items: center; gap: 8px;
       border-bottom: 1px solid var(--border); font-size: .8rem; font-weight: 600; color: var(--text-muted);
@@ -297,6 +338,13 @@
       .nav-links, .nav-cta { display: none; }
       .hamburger { display: flex; margin-left: auto; }
       h1 { font-size: 2rem; }
+      .hero-slides { padding: 14px 12px 8px; }
+      .hero-slide { min-height: 248px; }
+      .exposure-row { grid-template-columns: 66px 1fr; }
+      .exposure-values { gap: 5px; font-size: .59rem; }
+      .overlap-chart-row { grid-template-columns: 94px 1fr; }
+      .hero-access-grid { grid-template-columns: 1fr; }
+      .hero-slide-access { min-height: 310px; }
     }
 
     /* Mobile Drawer */
@@ -366,18 +414,65 @@
 
       <!-- Score Widget -->
       <div>
-        <div class="score-widget">
+        <div class="score-widget" id="heroCarousel" role="group" aria-roledescription="carousel" aria-label="TrueETF analytics previews">
           <div class="widget-header">
             <span class="live-dot"></span>
-            <span class="endpoint">GET /scores/etfs</span>
-            <span class="ok-badge" style="margin-left:auto">200 OK</span>
+            <span class="endpoint" id="heroSlideLabel">GET /scores/etfs</span>
+            <span class="ok-badge" id="heroSlideStatus" style="margin-left:auto">API PREVIEW</span>
           </div>
-          <div class="score-rows" id="scoreWidgetRows">
-            <!-- filled by JS -->
+          <div class="hero-slides" aria-live="polite">
+            <section class="hero-slide" role="group" aria-roledescription="slide" aria-label="1 of 4: ETF scores" data-label="GET /scores/etfs" data-status="API PREVIEW" data-footer="TrueETF Score · 1 = very poor, 10 = excellent" data-source="Score examples">
+              <div class="score-rows" id="scoreWidgetRows"><!-- filled by JS --></div>
+            </section>
+            <section class="hero-slide" role="group" aria-roledescription="slide" aria-label="2 of 4: Portfolio exposure" data-label="Portfolio exposure" data-status="SAMPLE VIEW" data-footer="Portfolio breakdown · Region, country, sector and currency" data-source="Illustrative">
+              <div class="hero-slide-title"><strong>Portfolio exposure</strong><span>Sample portfolio</span></div>
+              <div class="exposure-list" aria-label="Illustrative portfolio exposure breakdown">
+                <div class="exposure-row"><span class="exposure-label">Region</span><div class="exposure-track" aria-label="North America 58%, Europe 25%, Asia Pacific 17%"><span style="width:58%"></span><span style="width:25%"></span><span style="width:17%"></span></div><div class="exposure-values"><span>North Am. 58%</span><span>Europe 25%</span><span>Asia Pac. 17%</span></div></div>
+                <div class="exposure-row"><span class="exposure-label">Country</span><div class="exposure-track" aria-label="United States 52%, Japan 12%, United Kingdom 9%, other 27%"><span style="width:52%"></span><span style="width:12%"></span><span style="width:9%"></span><span style="width:27%"></span></div><div class="exposure-values"><span>US 52%</span><span>JP 12%</span><span>UK 9%</span><span>Other 27%</span></div></div>
+                <div class="exposure-row"><span class="exposure-label">Sector</span><div class="exposure-track" aria-label="Technology 28%, financials 18%, healthcare 14%, other 40%"><span style="width:28%"></span><span style="width:18%"></span><span style="width:14%"></span><span style="width:40%"></span></div><div class="exposure-values"><span>Tech 28%</span><span>Financials 18%</span><span>Health 14%</span><span>Other 40%</span></div></div>
+                <div class="exposure-row"><span class="exposure-label">Currency</span><div class="exposure-track" aria-label="US dollar 61%, euro 16%, yen 8%, other 15%"><span style="width:61%"></span><span style="width:16%"></span><span style="width:8%"></span><span style="width:15%"></span></div><div class="exposure-values"><span>USD 61%</span><span>EUR 16%</span><span>JPY 8%</span><span>Other 15%</span></div></div>
+              </div>
+            </section>
+            <section class="hero-slide" role="group" aria-roledescription="slide" aria-label="3 of 4: Country and sector overlap" data-label="Overlap analysis" data-status="SAMPLE VIEW" data-footer="Shared holdings · Compare country and sector weights" data-source="Illustrative">
+              <div class="hero-slide-title"><strong>Overlap by dimension</strong><span>Share in common</span></div>
+              <div class="overlap-chart" aria-label="Illustrative country and sector overlap between ETF pairs">
+                <div class="overlap-chart-row"><span class="overlap-chart-name">World × S&amp;P 500</span><div class="overlap-chart-bars"><div class="overlap-chart-track" aria-label="Country overlap 78%"><span style="width:78%"></span></div><div class="overlap-chart-track sector" aria-label="Sector overlap 64%"><span style="width:64%"></span></div></div><div class="overlap-chart-key"><span>Country 78%</span><span>Sector 64%</span></div></div>
+                <div class="overlap-chart-row"><span class="overlap-chart-name">World × Nasdaq 100</span><div class="overlap-chart-bars"><div class="overlap-chart-track" aria-label="Country overlap 55%"><span style="width:55%"></span></div><div class="overlap-chart-track sector" aria-label="Sector overlap 72%"><span style="width:72%"></span></div></div><div class="overlap-chart-key"><span>Country 55%</span><span>Sector 72%</span></div></div>
+                <div class="overlap-chart-row"><span class="overlap-chart-name">World × MSCI EM</span><div class="overlap-chart-bars"><div class="overlap-chart-track" aria-label="Country overlap 8%"><span style="width:8%"></span></div><div class="overlap-chart-track sector" aria-label="Sector overlap 39%"><span style="width:39%"></span></div></div><div class="overlap-chart-key"><span>Country 8%</span><span>Sector 39%</span></div></div>
+              </div>
+              <div class="overlap-chart-legend"><span><i></i>Country overlap</span><span><i></i>Sector overlap</span></div>
+            </section>
+            <section class="hero-slide hero-slide-access" role="group" aria-roledescription="slide" aria-label="4 of 4: Retrieve data via API and MCP" data-label="API + MCP access" data-status="2 ACCESS PATHS" data-footer="Retrieve ETF data" data-source="REST API · MCP">
+              <div class="hero-slide-title"><strong>One dataset, two ways in</strong><span>Build or ask</span></div>
+              <div class="hero-access-grid">
+                <div class="hero-access-card"><h4>REST API</h4><pre><span class="access-method">GET</span> /scores/etfs
+x-api-key: YOUR_KEY
+
+Returns scored ETFs
+as structured JSON</pre></div>
+                <div class="hero-access-card"><h4>MCP TOOL</h4><pre>list_etfs({
+  "provider": "UBS",
+  "limit": 20
+})
+
+Use ETF data in
+MCP-compatible clients</pre></div>
+              </div>
+            </section>
+          </div>
+          <div class="hero-carousel-controls" aria-label="Carousel controls">
+            <button class="hero-carousel-arrow" type="button" id="heroCarouselPrev" aria-label="Previous slide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg></button>
+            <div class="hero-carousel-dots" role="group" aria-label="Choose a slide">
+              <button type="button" class="hero-carousel-dot" aria-label="Show slide 1: ETF scores" aria-current="true"></button>
+              <button type="button" class="hero-carousel-dot" aria-label="Show slide 2: Portfolio exposure" aria-current="false"></button>
+              <button type="button" class="hero-carousel-dot" aria-label="Show slide 3: Overlap analysis" aria-current="false"></button>
+              <button type="button" class="hero-carousel-dot" aria-label="Show slide 4: API and MCP" aria-current="false"></button>
+            </div>
+            <button class="hero-carousel-arrow" type="button" id="heroCarouselNext" aria-label="Next slide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></button>
           </div>
           <div class="widget-footer">
-            <span>TrueETF Score · 1 = very poor, 10 = excellent</span>
-            <span>Live data</span>
+            <span id="heroSlideFooter">TrueETF Score · 1 = very poor, 10 = excellent</span>
+            <span id="heroSlideSource">Score examples</span>
           </div>
         </div>
       </div>
@@ -965,6 +1060,49 @@ function renderScoreWidget() {
   }).join('');
 }
 renderScoreWidget();
+
+const heroSlides = [...document.querySelectorAll('#heroCarousel .hero-slide')];
+const heroDots = [...document.querySelectorAll('.hero-carousel-dot')];
+let activeHeroSlide = 0;
+
+function showHeroSlide(index) {
+  activeHeroSlide = (index + heroSlides.length) % heroSlides.length;
+  const slide = heroSlides[activeHeroSlide];
+  heroSlides.forEach((item, i) => { item.hidden = i !== activeHeroSlide; });
+  heroDots.forEach((dot, i) => dot.setAttribute('aria-current', String(i === activeHeroSlide)));
+  document.getElementById('heroSlideLabel').textContent = slide.dataset.label;
+  document.getElementById('heroSlideStatus').textContent = slide.dataset.status;
+  document.getElementById('heroSlideFooter').textContent = slide.dataset.footer;
+  document.getElementById('heroSlideSource').textContent = slide.dataset.source;
+}
+
+document.getElementById('heroCarouselPrev').addEventListener('click', () => showHeroSlide(activeHeroSlide - 1));
+document.getElementById('heroCarouselNext').addEventListener('click', () => showHeroSlide(activeHeroSlide + 1));
+heroDots.forEach((dot, index) => dot.addEventListener('click', () => showHeroSlide(index)));
+const heroCarousel = document.getElementById('heroCarousel');
+const heroReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let heroAutoAdvanceTimer;
+
+function startHeroAutoAdvance() {
+  clearInterval(heroAutoAdvanceTimer);
+  if (document.hidden || heroReducedMotion.matches || heroCarousel.matches(':hover') || heroCarousel.contains(document.activeElement)) return;
+  heroAutoAdvanceTimer = setInterval(() => showHeroSlide(activeHeroSlide + 1), 5000);
+}
+
+function stopHeroAutoAdvance() {
+  clearInterval(heroAutoAdvanceTimer);
+}
+
+heroCarousel.addEventListener('pointerenter', stopHeroAutoAdvance);
+heroCarousel.addEventListener('pointerleave', startHeroAutoAdvance);
+heroCarousel.addEventListener('focusin', stopHeroAutoAdvance);
+heroCarousel.addEventListener('focusout', event => {
+  if (!heroCarousel.contains(event.relatedTarget)) startHeroAutoAdvance();
+});
+document.addEventListener('visibilitychange', startHeroAutoAdvance);
+heroReducedMotion.addEventListener('change', startHeroAutoAdvance);
+showHeroSlide(0);
+startHeroAutoAdvance();
 
 /* ── Overlap Matrix ──────────────────────────────────────── */
 let activeETFs = ['WORLD', 'SPX500', 'NDQ100', 'FTSE100'];
