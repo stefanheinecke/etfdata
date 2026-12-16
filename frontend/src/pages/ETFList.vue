@@ -136,7 +136,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, inject } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, inject } from 'vue'
 
 const showApiKeyModal = inject('showApiKeyModal')
 const navigateToPortfolio = inject('navigateToPortfolio')
@@ -149,11 +149,9 @@ const selectedIds = ref([])
 const selectedETFs = computed(() => allETFs.value.filter(etf => selectedIds.value.includes(etf.id)))
 const loading = ref(false)
 const error = ref('')
-const apiKey = ref(localStorage.getItem('api_key') || '')
-// Refresh apiKey when the Get API Key modal saves a new one
-window.addEventListener('storage', (e) => { if (e.key === 'api_key') { apiKey.value = e.newValue || ''; if (e.newValue) loadETFs() } })
-// Refresh apiKey when modal saves a new one
-window.addEventListener('storage', (e) => { if (e.key === 'api_key') apiKey.value = e.newValue || '' })
+function handleStorage(event) {
+  if (event.key === 'api_key' && event.newValue) loadETFs()
+}
 
 // Filters
 const search = ref('')
@@ -284,7 +282,11 @@ function useForPortfolio() {
   if (selectedETFs.value.length) navigateToPortfolio(selectedETFs.value)
 }
 
-onMounted(loadETFs)
+onMounted(() => {
+  window.addEventListener('storage', handleStorage)
+  loadETFs()
+})
+onUnmounted(() => window.removeEventListener('storage', handleStorage))
 </script>
 
 <style scoped>

@@ -257,7 +257,7 @@ async function checkEmailConfirmation() {
     if (data.authenticated) {
       const completedPendingConfirmation = !!emailConfirmationPollTimer
       stopEmailConfirmationPolling()
-      onGoogleAuthenticated(data)
+      onGoogleAuthenticated(data, completedPendingConfirmation)
       if (completedPendingConfirmation) {
         showApiKeyModal.value = false
         reloadAfterAuthentication()
