@@ -184,6 +184,40 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(result["points"][0]["flow_pct"], 2.0)
         self.assertEqual(result["points"][0]["direction"], "inflow")
 
+    def test_flows_endpoint_refreshes_stale_ishares_prices(self):
+        with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
+            routes = importlib.import_module("app.api.routes.etfs")
+        fund = self.fund()
+        fund.provider = "iShares"
+        current_date = date.today()
+        prior_date = current_date - timedelta(days=76)
+        stale_date = current_date - timedelta(days=30)
+        self.db.add_all([
+            FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100),
+            FundSize(etf_id=fund.identity_id, valid_date=current_date, fund_size=103),
+            Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
+            Performance(etf_id=fund.identity_id, date=stale_date, close_price=101),
+        ])
+        self.db.flush()
+
+        def refresh_prices(identity_id, isin, db):
+            db.add(Performance(
+                etf_id=identity_id, date=current_date, close_price=102, nav=102, currency="USD",
+            ))
+            db.flush()
+
+        with patch.object(routes, "resolve_etf", return_value=fund), \
+                patch("app.services.price_fetcher_ishares.fetch_prices_ishares",
+                      side_effect=refresh_prices) as fetch:
+            result = asyncio.run(routes.get_etf_flows(
+                str(fund.identity_id), months=12, db=self.db, api_key=None,
+            ))
+
+        fetch.assert_called_once_with(fund.identity_id, fund.isin, self.db)
+        self.assertEqual(len(result["points"]), 1)
+        self.assertEqual(result["points"][0]["price_return_pct"], 2.0)
+        self.assertEqual(result["points"][0]["flow_pct"], 1.0)
+
     def holding(self, fund, isin=APPLE, weight=100, name="Apple", day=DAY, country="US", sector="Technology"):
         self.db.add(Holding(id=uuid4(), etf_id=fund.identity_id, date=day, instrument_isin=isin,
                             instrument_name=name, weight=weight, country=country, sector=sector))

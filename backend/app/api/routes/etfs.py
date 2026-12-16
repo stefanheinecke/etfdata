@@ -1,4 +1,4 @@
-from datetime import date as date_type
+from datetime import date as date_type, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -212,6 +212,18 @@ async def get_etf_flows(
     from app.services.performance_calculator import calculate_monthly_flows
 
     etf = resolve_etf(db, etf_id)
+    latest_price_date = db.query(func.max(Performance.date)).filter(
+        Performance.etf_id == etf.identity_id
+    ).scalar()
+    if (etf.provider or "").strip().lower() == "ishares" and (
+        latest_price_date is None or latest_price_date < date_type.today() - timedelta(days=7)
+    ):
+        try:
+            from app.services.price_fetcher_ishares import fetch_prices_ishares
+            fetch_prices_ishares(etf.identity_id, etf.isin, db)
+        except Exception:
+            pass
+
     sizes = db.query(FundSize.valid_date, FundSize.fund_size).filter(
         FundSize.etf_id == etf.identity_id
     ).order_by(FundSize.valid_date).all()
