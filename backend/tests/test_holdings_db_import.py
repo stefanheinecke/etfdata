@@ -144,16 +144,16 @@ class HoldingsImportTests(unittest.TestCase):
 
     def test_writes_only_selected_etf_date(self):
         db = MagicMock()
-        etf_model, holding_model = MagicMock(), MagicMock()
-        etf_query, holding_query = MagicMock(), MagicMock()
-        db.query.side_effect = [etf_query, holding_query]
-        etf_query.filter_by.return_value.with_for_update.return_value.first.return_value = SimpleNamespace(id="etf-id")
+        holding_model = MagicMock()
+        holding_query = db.query.return_value
         holding_query.filter_by.return_value.delete.return_value = 2
-        with patch.dict(sys.modules, {"app.schemas": SimpleNamespace(ETF=etf_model, Holding=holding_model)}):
+        with patch.dict(sys.modules, {"app.schemas": SimpleNamespace(Holding=holding_model)}), \
+                patch("app.services.etf_history.get_etf",
+                      return_value=SimpleNamespace(identity_id="identity-id")) as get_etf:
             result = import_holdings(db, ISIN, basket())
-        etf_query.filter_by.assert_called_once_with(isin=ISIN)
-        holding_query.filter_by.assert_called_once_with(etf_id="etf-id", date=date(2026, 9, 8))
-        holding_model.assert_called_once_with(etf_id="etf-id", date=date(2026, 9, 8),
+        get_etf.assert_called_once_with(db, ISIN, date(2026, 9, 8))
+        holding_query.filter_by.assert_called_once_with(etf_id="identity-id", date=date(2026, 9, 8))
+        holding_model.assert_called_once_with(etf_id="identity-id", date=date(2026, 9, 8),
             instrument_isin="US0378331005", instrument_name="Apple Inc", weight=Decimal("95"),
             country=None, sector=None, currency=None)
         db.flush.assert_called_once()
@@ -162,11 +162,11 @@ class HoldingsImportTests(unittest.TestCase):
 
     def test_missing_etf_does_not_delete(self):
         db = MagicMock()
-        db.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = None
-        with patch.dict(sys.modules, {"app.schemas": SimpleNamespace(ETF=object(), Holding=object())}):
+        with patch.dict(sys.modules, {"app.schemas": SimpleNamespace(Holding=object())}), \
+                patch("app.services.etf_history.get_etf", return_value=None):
             with self.assertRaisesRegex(ValueError, "metadata first"):
                 import_holdings(db, ISIN, basket())
-        self.assertEqual(db.query.call_count, 1)
+        db.query.assert_not_called()
         db.add_all.assert_not_called()
 
     def test_explicit_database_required(self):

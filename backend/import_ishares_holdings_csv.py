@@ -98,9 +98,10 @@ def main(argv=None):
     try:
         from app.db.database import SessionLocal
         from app.schemas import ETF
+        from app.services.etf_history import latest_etf_query
 
         with SessionLocal() as db:
-            available = {isin for isin, provider in db.query(ETF.isin, ETF.provider).all()
+            available = {isin for isin, provider in latest_etf_query(db).with_entities(ETF.isin, ETF.provider).all()
                          if (provider or "").strip().casefold() == "ishares"}
     except Exception as exc:
         print(f"Database preflight failed ({type(exc).__name__}); no imports started. Check connection and schema.", file=sys.stderr)

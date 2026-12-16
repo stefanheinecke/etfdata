@@ -15,11 +15,13 @@ router = APIRouter(prefix="/etfs", tags=["etfs"])
 
 @router.get("/count")
 async def get_etf_count(
+    valid_date: Optional[date_type] = None,
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key)
 ):
-    """Total number of tracked ETFs. Used by the marketing homepage's live counter."""
-    return {"total": db.query(ETF).count()}
+    """Number of tracked ETFs as of a date (today by default)."""
+    from app.services.etf_history import latest_etf_query
+    return {"total": latest_etf_query(db, valid_date).count()}
 
 
 @router.get("", response_model=List[ETFResponse])
@@ -27,10 +29,12 @@ async def list_etfs(
     skip: int = 0,
     limit: int = 50,
     provider: Optional[str] = None,
+    valid_date: Optional[date_type] = None,
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key)
 ):
-    query = db.query(ETF)
+    from app.services.etf_history import get_fund_size, latest_etf_query
+    query = latest_etf_query(db, valid_date)
     if provider:
         query = query.filter(ETF.provider == provider)
     etfs = query.order_by(ETF.isin).offset(skip).limit(limit).all()
@@ -39,7 +43,7 @@ async def list_etfs(
     if etfs:
         latest = (
             db.query(Holding.etf_id, func.max(Holding.date).label("date"))
-            .filter(Holding.etf_id.in_([e.id for e in etfs]))
+            .filter(Holding.etf_id.in_([e.identity_id for e in etfs]))
             .group_by(Holding.etf_id).subquery()
         )
         holdings_counts = dict(
@@ -52,9 +56,11 @@ async def list_etfs(
     results = []
     for e in etfs:
         resp = ETFResponse.model_validate(e)
-        resp.holdings_count = holdings_counts.get(e.id, 0)
+        resp.id = e.identity_id
+        resp.fund_size = get_fund_size(db, e.identity_id, valid_date)
+        resp.holdings_count = holdings_counts.get(e.identity_id, 0)
         rate = rates.get((e.currency or "").strip().upper()[:3])
-        resp.fund_size_usd = round(e.fund_size * rate) if (e.fund_size and rate) else None
+        resp.fund_size_usd = round(resp.fund_size * rate) if (resp.fund_size and rate) else None
         results.append(resp)
     return results
 
@@ -62,6 +68,7 @@ async def list_etfs(
 async def get_etf_risk_metrics(
     isins: Optional[str] = None,
     rf_rate: float = 0.04,
+    valid_date: Optional[date_type] = None,
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key)
 ):
@@ -71,20 +78,24 @@ async def get_etf_risk_metrics(
     etf_ids = None
     if isins:
         isin_list = [t.strip() for t in isins.split(",") if t.strip()]
-        resolved = [resolve_etf(db, t) for t in isin_list]
-        etf_ids = [etf.id for etf in resolved]
-    return AnalyticsService.calculate_risk_metrics(db, rf_rate, etf_ids=etf_ids)
+        resolved = [resolve_etf(db, t, valid_date) for t in isin_list]
+        etf_ids = [etf.identity_id for etf in resolved]
+    return AnalyticsService.calculate_risk_metrics(db, rf_rate, etf_ids=etf_ids, valid_date=valid_date)
 
 @router.get("/{etf_id}", response_model=ETFResponse)
 async def get_etf(
     etf_id: str,
+    valid_date: Optional[date_type] = None,
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key)
 ):
-    etf = resolve_etf(db, etf_id)
+    from app.services.etf_history import get_fund_size
+    etf = resolve_etf(db, etf_id, valid_date)
     resp = ETFResponse.model_validate(etf)
+    resp.id = etf.identity_id
+    resp.fund_size = get_fund_size(db, etf.identity_id, valid_date)
     rate = get_latest_rate(db, etf.currency)
-    resp.fund_size_usd = round(etf.fund_size * rate) if (etf.fund_size and rate) else None
+    resp.fund_size_usd = round(resp.fund_size * rate) if (resp.fund_size and rate) else None
     return resp
 
 @router.get("/{etf_id}/holdings")
@@ -96,15 +107,15 @@ async def get_holdings(
 ):
     from app.schemas import Holding
 
-    etf = resolve_etf(db, etf_id)
+    etf = resolve_etf(db, etf_id, date)
 
-    query = db.query(Holding).filter(Holding.etf_id == etf.id)
+    query = db.query(Holding).filter(Holding.etf_id == etf.identity_id)
 
     if date:
         query = query.filter(Holding.date == date)
     else:
         latest_date = db.query(func.max(Holding.date)).filter(
-            Holding.etf_id == etf.id
+            Holding.etf_id == etf.identity_id
         ).scalar()
         if latest_date:
             query = query.filter(Holding.date == latest_date)
@@ -123,9 +134,9 @@ async def get_allocations(
     from app.schemas import Allocation
     from app.services.analytics_service import _allocation_snapshot
 
-    etf = resolve_etf(db, etf_id)
+    etf = resolve_etf(db, etf_id, date)
 
-    query = db.query(Allocation).filter(Allocation.etf_id == etf.id)
+    query = db.query(Allocation).filter(Allocation.etf_id == etf.identity_id)
 
     if type:
         query = query.filter(Allocation.type == type)
@@ -134,7 +145,7 @@ async def get_allocations(
         query = query.filter(Allocation.date == date)
     else:
         latest_date = db.query(func.max(Allocation.date)).filter(
-            Allocation.etf_id == etf.id
+            Allocation.etf_id == etf.identity_id
         ).scalar()
         if latest_date:
             query = query.filter(Allocation.date == latest_date)
@@ -150,12 +161,12 @@ async def get_allocations(
     # rely on via _allocation_snapshot, instead of showing an empty tab.
     derived = []
     for alloc_type in ([type] if type else ["country", "sector", "currency"]):
-        snapshot = _allocation_snapshot(db, etf.id, alloc_type, date)
+        snapshot = _allocation_snapshot(db, etf.identity_id, alloc_type, date)
         if snapshot["status"] != "available":
             continue
         for bucket, weight in snapshot["weights"].items():
             derived.append({"type": alloc_type, "bucket": bucket, "weight": round(weight, 4),
-                            "date": snapshot["as_of"], "etf_id": str(etf.id)})
+                            "date": snapshot["as_of"], "etf_id": str(etf.identity_id)})
     return derived
 
 @router.get("/{etf_id}/performance")
@@ -167,9 +178,9 @@ async def get_etf_performance(
     api_key: APIKey = Depends(verify_api_key)
 ):
     from app.schemas import Performance
-    etf = resolve_etf(db, etf_id)
+    etf = resolve_etf(db, etf_id, to_date)
 
-    has_any = db.query(Performance.id).filter(Performance.etf_id == etf.id).first() is not None
+    has_any = db.query(Performance.id).filter(Performance.etf_id == etf.identity_id).first() is not None
     if not has_any and (etf.provider or "").strip().lower() == "ishares":
         # First-ever view of this ETF's Performance tab: fetch its full NAV
         # history from the issuer's own product page once, then every later
@@ -177,11 +188,11 @@ async def get_etf_performance(
         # failure must not break the page, just leave Performance empty.
         try:
             from app.services.price_fetcher_ishares import fetch_prices_ishares
-            fetch_prices_ishares(etf.id, etf.isin, db)
+            fetch_prices_ishares(etf.identity_id, etf.isin, db)
         except Exception:
             pass
 
-    query = db.query(Performance).filter(Performance.etf_id == etf.id)
+    query = db.query(Performance).filter(Performance.etf_id == etf.identity_id)
     if from_date:
         query = query.filter(Performance.date >= from_date)
     if to_date:
@@ -208,7 +219,7 @@ async def get_etf_explanation(
     is_demo = getattr(api_key, "name", None) == "__demo__"
     etf = resolve_etf(db, etf_id)
     if is_demo:
-        cached = _load_cached(db, etf.id)
+        cached = _load_cached(db, etf.identity_id)
         if cached is None:
             raise HTTPException(status_code=403, detail="No cached explanation yet for this ETF — generating a new one requires a personal API key")
         return {"text": cached.text, "model": cached.model, "generated_at": cached.generated_at.isoformat(), "cached": True}

@@ -134,7 +134,7 @@ def _upload_performance(etf: ETF, ticker_obj, currency: str, db) -> int:
         print("  No historical price data available from yfinance.")
         return 0
 
-    db.query(Performance).filter_by(etf_id=etf.id).delete()
+    db.query(Performance).filter_by(etf_id=etf.identity_id).delete()
     count = 0
     for idx, row in hist.iterrows():
         close = float(row["Close"])
@@ -142,7 +142,7 @@ def _upload_performance(etf: ETF, ticker_obj, currency: str, db) -> int:
             continue
         div = float(row.get("Dividends", 0) or 0)
         db.add(Performance(
-            etf_id=etf.id,
+            etf_id=etf.identity_id,
             date=idx.date(),
             close_price=round(close, 4),
             dividend=round(div, 6) if div else None,
@@ -165,6 +165,8 @@ def main() -> None:
                         help="ETF ticker symbol (e.g. SWDA, IEDY)")
     parser.add_argument("--isin", required=True,
                         help="ETF's own ISIN (e.g. IE00B4L5Y983)")
+    parser.add_argument("--valid-date", type=date.fromisoformat, default=date.today(),
+                        help="Date this metadata snapshot is valid (YYYY-MM-DD; defaults to today)")
     parser.add_argument("--yf-symbol", default=None, dest="yf_symbol",
                         help="Yahoo Finance symbol with exchange suffix (e.g. SWDA.L, CSSPX.SW). "
                              "Auto-resolved from built-in list; only needed for unlisted ETFs.")
@@ -251,38 +253,32 @@ def main() -> None:
     db = Session()
 
     try:
-        existing = db.query(ETF).filter(ETF.ticker == args.ticker.strip().upper()).first()
-        if existing:
-            # Update all resolvable fields so re-running the script refreshes metadata
-            existing.name              = name[:255]
-            if ter is not None:
-                existing.ter           = Decimal(str(ter))
-            if fund_size is not None:
-                existing.fund_size     = fund_size
-            if benchmark:
-                existing.benchmark     = benchmark
-            if currency:
-                existing.currency      = currency[:3].upper()
-            db.commit()
-            db.refresh(existing)
-            etf = existing
-            print(f"\nUpdated ETF: {etf.name} ({etf.ticker}), id={etf.id}")
-        else:
-            etf = ETF(
-                isin=args.isin.strip().upper(),
-                ticker=args.ticker.strip().upper(),
-                name=name[:255],
-                provider=args.provider,
-                domicile=args.domicile.strip().upper(),
-                ter=Decimal(str(ter)) if ter is not None else None,
-                fund_size=fund_size,
-                benchmark=benchmark,
-                currency=currency[:3].upper(),
-            )
-            db.add(etf)
-            db.commit()
-            db.refresh(etf)
-            print(f"\nCreated ETF: {etf.name} ({etf.ticker}), id={etf.id}")
+        from app.services.etf_history import create_or_get_etf_version, upsert_fund_size
+        etf, created = create_or_get_etf_version(
+            db, args.isin, args.valid_date,
+            values={
+                "name": name[:255],
+                "provider": args.provider,
+                "domicile": args.domicile.strip().upper(),
+                "ter": Decimal(str(ter)) if ter is not None else None,
+                "benchmark": benchmark,
+                "currency": currency[:3].upper(),
+            },
+        )
+        etf.name = name[:255]
+        etf.provider = args.provider
+        etf.domicile = args.domicile.strip().upper()
+        if ter is not None:
+            etf.ter = Decimal(str(ter))
+        if benchmark:
+            etf.benchmark = benchmark
+        if currency:
+            etf.currency = currency[:3].upper()
+        upsert_fund_size(db, etf.identity_id, fund_size, args.valid_date)
+        db.commit()
+        db.refresh(etf)
+        action = "Created" if created else "Updated"
+        print(f"\n{action} ETF version: {etf.name} (ISIN {etf.isin}, valid {etf.valid_date}), id={etf.identity_id}")
 
         # -- Performance data --
         if not args.no_performance:
@@ -308,7 +304,8 @@ def main() -> None:
     cmd = [
         sys.executable, upload_script,
         "--csv", csv_path,
-        "--ticker", args.ticker,
+        "--isin", args.isin,
+        "--valid-date", args.valid_date.isoformat(),
         "--db", db_url,
     ]
     if args.no_country:

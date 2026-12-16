@@ -9,6 +9,7 @@ from app.schemas import Holding, Allocation, ETF, Performance
 from app.services.asset_classes import (
     equity_analytics_supported, normalize_asset_class, normalize_isin, normalize_bucket,
 )
+from app.services.etf_history import get_etf_version, latest_etf_query
 
 MIN_CLASSIFICATION_COVERAGE = 95.0  # Percent of full fund weight, not just known rows.
 
@@ -41,7 +42,7 @@ def _weights(rows):
 
 def _holdings_snapshot(db, etf_id, requested_date=None):
     etf_id = _db_id(etf_id)
-    etf = db.query(ETF).filter(ETF.id == etf_id).first()
+    etf = get_etf_version(db, etf_id, requested_date)
     rows, as_of = _snapshot(db, Holding, etf_id, requested_date)
     result = {"status": "unavailable", "reason": None, "as_of": _iso_date(as_of),
               "weights": {}, "holdings": {}, "total_weight": 0.0}
@@ -73,7 +74,7 @@ def _holdings_snapshot(db, etf_id, requested_date=None):
 
 def _allocation_snapshot(db, etf_id, allocation_type, requested_date=None):
     etf_id = _db_id(etf_id)
-    etf = db.query(ETF).filter(ETF.id == etf_id).first()
+    etf = get_etf_version(db, etf_id, requested_date)
     rows, as_of = _snapshot(db, Allocation, etf_id, requested_date, allocation_type)
     source = "allocations" if rows else None
     if not rows and allocation_type in {"country", "sector", "currency"}:
@@ -183,13 +184,13 @@ class AnalyticsService:
 
     @staticmethod
     def find_similar_etfs(db: Session, etf_id: UUID, top_n: int = 5):
-        target_etf = db.query(ETF).filter(ETF.id == etf_id).first()
+        target_etf = get_etf_version(db, etf_id)
         if not target_etf:
             return {"error": "ETF not found"}
         if not equity_analytics_supported(target_etf.asset_class):
             return {"similar_etfs": [], "status": "unavailable", "reason": "Unsupported asset class for equity analytics"}
 
-        all_etfs = db.query(ETF).filter(ETF.id != etf_id).limit(50).all()
+        all_etfs = latest_etf_query(db).filter(ETF.identity_id != etf_id).limit(50).all()
 
         similarities = []
 
@@ -197,7 +198,7 @@ class AnalyticsService:
             if not equity_analytics_supported(other_etf.asset_class):
                 continue
             overlap_result = AnalyticsService.calculate_overlap(
-                db, [etf_id, other_etf.id]
+                db, [etf_id, other_etf.identity_id]
             )
 
             if "matrix" in overlap_result and overlap_result["matrix"]:
@@ -206,7 +207,7 @@ class AnalyticsService:
                         continue
                     score = overlap_data["overlap_percent"]
                     similarities.append({
-                        "etf_id": str(other_etf.id),
+                        "etf_id": str(other_etf.identity_id),
                         "isin": other_etf.isin,
                         "name": other_etf.name,
                         "provider": other_etf.provider,
@@ -218,17 +219,17 @@ class AnalyticsService:
         return {"similar_etfs": similar_etfs}
 
     @staticmethod
-    def calculate_risk_metrics(db: Session, rf_annual: float = 0.04, etf_id: Optional[UUID] = None, etf_ids: Optional[List[UUID]] = None) -> list:
+    def calculate_risk_metrics(db: Session, rf_annual: float = 0.04, etf_id: Optional[UUID] = None, etf_ids: Optional[List[UUID]] = None, valid_date: Optional[date] = None) -> list:
         """Compute annualized volatility, Sharpe ratio, max drawdown, and HHI for every ETF.
         Pass etf_id to compute for a single ETF, etf_ids for a specific subset, or neither for all.
         """
         import math
 
-        query = db.query(ETF)
+        query = latest_etf_query(db, valid_date)
         if etf_ids is not None:
-            query = query.filter(ETF.id.in_(etf_ids))
+            query = query.filter(ETF.identity_id.in_(etf_ids))
         elif etf_id:
-            query = query.filter(ETF.id == etf_id)
+            query = query.filter(ETF.identity_id == etf_id)
         else:
             query = query.order_by(ETF.isin)
         etfs = query.all()
@@ -236,7 +237,7 @@ class AnalyticsService:
 
         for etf in etfs:
             row: dict = {
-                "etf_id":       str(etf.id),
+                "etf_id":       str(etf.identity_id),
                 "isin":         etf.isin,
                 "name":         etf.name,
                 "volatility":   None,
@@ -251,7 +252,7 @@ class AnalyticsService:
             # ── Price-based metrics ──────────────────────────────────────────
             perf = (
                 db.query(Performance)
-                .filter(Performance.etf_id == etf.id)
+                .filter(Performance.etf_id == etf.identity_id)
                 .order_by(Performance.date)
                 .all()
             )
@@ -290,7 +291,7 @@ class AnalyticsService:
                 row["ann_return"]   = round(ann_return * 100, 2)
 
             # ── HHI from latest holdings ─────────────────────────────────────
-            snapshot = _holdings_snapshot(db, etf.id)
+            snapshot = _holdings_snapshot(db, etf.identity_id, valid_date)
             row.update(asset_class=normalize_asset_class(etf.asset_class),
                        equity_analytics_supported=equity_analytics_supported(etf.asset_class),
                        hhi_status=snapshot["status"], hhi_reason=snapshot["reason"])
@@ -299,7 +300,7 @@ class AnalyticsService:
                 row["hhi"] = round(sum(w * w for w in snapshot["weights"].values()), 1)
             # ── Country/sector diversity from allocations, independent of price history ──
             for kind in ("country", "sector"):
-                alloc = _allocation_snapshot(db, etf.id, kind)
+                alloc = _allocation_snapshot(db, etf.identity_id, kind, valid_date)
                 key = "geo_div" if kind == "country" else "sector_div"
                 value = allocation_diversity(alloc)
                 row[key] = round(value, 4) if value is not None else None
@@ -355,7 +356,7 @@ class AnalyticsService:
         alloc_data = {}
         etf_meta = {}
         for etf_id in etf_ids:
-            etf = db.query(ETF).filter(ETF.id == etf_id).first()
+            etf = get_etf_version(db, etf_id, overlap_date)
             etf_meta[str(etf_id)] = {"isin": etf.isin if etf else str(etf_id)[:8], "name": etf.name if etf else ""}
             alloc_data[str(etf_id)] = _allocation_snapshot(db, etf_id, alloc_type, overlap_date)
 
@@ -389,14 +390,14 @@ class AnalyticsService:
     def suggest_lower_overlap_alternatives(db: Session, portfolio: List[Dict], replace_etf_id: str, top_n: int = 5):
         """Find ETFs not in portfolio that would have the least holdings overlap with the rest of portfolio."""
         rest = [p for p in portfolio if str(p["etf_id"]) != str(replace_etf_id) and p.get("weight", 0) > 0]
-        replaced = db.query(ETF).filter(ETF.id == _db_id(replace_etf_id)).first()
+        replaced = get_etf_version(db, _db_id(replace_etf_id))
         if not rest or not replaced or not equity_analytics_supported(replaced.asset_class):
             return {"alternatives": [], "replaced_etf_id": replace_etf_id}
         if _holdings_snapshot(db, replace_etf_id)["status"] != "available":
             return {"alternatives": [], "replaced_etf_id": replace_etf_id}
 
         portfolio_ids = {UUID(str(p["etf_id"])) for p in portfolio}
-        candidates = db.query(ETF).filter(ETF.id.notin_(portfolio_ids)).limit(50).all()
+        candidates = latest_etf_query(db).filter(ETF.identity_id.notin_(portfolio_ids)).limit(50).all()
         total_rest_weight = sum(p["weight"] for p in rest) or 1
 
         results = []
@@ -406,7 +407,7 @@ class AnalyticsService:
             weighted_overlap = 0.0
             available = True
             for p in rest:
-                ov = AnalyticsService.calculate_overlap(db, [UUID(str(p["etf_id"])), candidate.id])
+                ov = AnalyticsService.calculate_overlap(db, [UUID(str(p["etf_id"])), candidate.identity_id])
                 row = next(iter(ov.get("matrix", {}).values()), {})
                 if row.get("status") != "available" or row.get("weight_overlap") is None:
                     available = False
@@ -415,7 +416,7 @@ class AnalyticsService:
             if not available:
                 continue
             results.append({
-                "etf_id": str(candidate.id),
+                "etf_id": str(candidate.identity_id),
                 "isin": candidate.isin,
                 "name": candidate.name,
                 "provider": candidate.provider,
@@ -446,7 +447,7 @@ class AnalyticsService:
 
         etf_ids = list(dict.fromkeys(UUID(str(p["etf_id"])) for p in portfolio))
         if include_replacements:
-            candidates = db.query(ETF).filter(ETF.id.notin_(etf_ids)).limit(candidate_limit).all()
+            candidates = latest_etf_query(db).filter(ETF.identity_id.notin_(etf_ids)).limit(candidate_limit).all()
 
         def get_overlap(id_a, id_b):
             result = AnalyticsService.calculate_overlap(db, [id_a, id_b])
@@ -475,8 +476,8 @@ class AnalyticsService:
                     reverse=True,
                 )
 
-                etf_a_obj = db.query(ETF).filter(ETF.id == etf_a).first()
-                etf_b_obj = db.query(ETF).filter(ETF.id == etf_b).first()
+                etf_a_obj = get_etf_version(db, etf_a)
+                etf_b_obj = get_etf_version(db, etf_b)
 
                 best = None
                 best_reduction = 0.0
@@ -487,20 +488,20 @@ class AnalyticsService:
                     for replaced, remaining in ((etf_a_obj, etf_b), (etf_b_obj, etf_a)):
                         if not replaced or normalize_asset_class(c.asset_class) != normalize_asset_class(replaced.asset_class):
                             continue
-                        new_ov = get_overlap(c.id, remaining)
+                        new_ov = get_overlap(c.identity_id, remaining)
                         if new_ov is None:
                             continue
                         reduction = current_overlap - new_ov
                         if reduction <= best_reduction:
                             continue
                         best_reduction = reduction
-                        best = {"replace_etf_id": str(replaced.id), "replace_isin": replaced.isin,
+                        best = {"replace_etf_id": str(replaced.identity_id), "replace_isin": replaced.isin,
                                 "replace_ter": float(replaced.ter) if replaced.ter is not None else None,
-                                "replace_trueetf_score": score_map.get(str(replaced.id)),
-                                "candidate_etf_id": str(c.id), "candidate_isin": c.isin,
+                                "replace_trueetf_score": score_map.get(str(replaced.identity_id)),
+                                "candidate_etf_id": str(c.identity_id), "candidate_isin": c.isin,
                                 "candidate_name": c.name, "candidate_provider": c.provider,
                                 "candidate_ter": float(c.ter) if c.ter is not None else None,
-                                "candidate_trueetf_score": score_map.get(str(c.id)),
+                                "candidate_trueetf_score": score_map.get(str(c.identity_id)),
                                 "new_overlap": round(new_ov, 1), "reduction": round(reduction, 1)}
 
                 suggestions.append({

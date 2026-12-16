@@ -3,10 +3,10 @@ upload.py — upload a holdings CSV to the PostgreSQL database.
 
 Usage (Railway DATABASE_URL in env):
     set DATABASE_URL=postgresql://user:pass@host:5432/railway
-    python upload.py --csv "C:/Downloads/SEDY_holdings.csv" --ticker IEDY
+    python upload.py --csv "C:/Downloads/SEDY_holdings.csv" --isin IE00B652H904
 
 Or pass the URL directly:
-    python upload.py --csv ... --ticker IEDY --db "postgresql://..."
+    python upload.py --csv ... --isin IE00B652H904 --valid-date 2026-09-10 --db "postgresql://..."
 
 The CSV must contain at least these columns (iShares download format):
     Ticker, Name, Weight (%)
@@ -26,7 +26,8 @@ from sqlalchemy.pool import NullPool
 # Resolve the app package relative to this file so imports work when run
 # directly (i.e. without installing the package).
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-from app.schemas import ETF, Holding, Allocation
+from app.schemas import Holding, Allocation
+from app.services.etf_history import get_etf
 
 # ---------------------------------------------------------------------------
 # Country lookup (same mapping as ishares_import.py)
@@ -70,7 +71,9 @@ def _lookup_country(symbol: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Upload ETF holdings CSV to PostgreSQL")
     parser.add_argument("--csv", required=True, help="Path to the holdings CSV file")
-    parser.add_argument("--ticker", required=True, help="ETF ticker symbol as stored in the DB (e.g. IEDY)")
+    parser.add_argument("--isin", required=True, help="ETF ISIN as stored in the DB (e.g. IE00B652H904)")
+    parser.add_argument("--valid-date", type=date.fromisoformat, default=date.today(),
+                        help="Date this holdings snapshot is valid (YYYY-MM-DD; defaults to today)")
     parser.add_argument("--db", default=None, help="DATABASE_URL (overrides DATABASE_URL env var)")
     parser.add_argument("--no-country", action="store_true", help="Skip yfinance country lookups (faster)")
     args = parser.parse_args()
@@ -105,7 +108,6 @@ def main() -> None:
     missing = [n for n, c in [("Ticker", ticker_col), ("Name", name_col), ("Weight (%)", weight_col)] if c is None]
     if missing:
         sys.exit(f"ERROR: CSV is missing required columns: {missing}\nFound: {list(df.columns)}")
-
     # Drop rows without an identifier or weight
     df = df.dropna(subset=[id_col, weight_col])
     df = df[df[id_col].astype(str).str.strip() != ""]
@@ -145,38 +147,34 @@ def main() -> None:
     db = Session()
 
     try:
-        etf = db.query(ETF).filter(ETF.ticker == args.ticker).first()
+        etf = get_etf(db, args.isin, args.valid_date)
         if etf is None:
-            sys.exit(f"ERROR: No ETF with ticker '{args.ticker}' found in the database.")
-        print(f"Found ETF: {etf.name} (id={etf.id})")
+            sys.exit(f"ERROR: No ETF with ISIN '{args.isin}' found on or before {args.valid_date}.")
+        print(f"Found ETF: {etf.name} (ISIN={etf.isin}, valid={etf.valid_date})")
 
-        as_of = date.today()
-
-        # Delete all existing holdings and allocations for this ETF regardless of date,
-        # so stale rows are fully replaced.
-        deleted_h = db.query(Holding).filter_by(etf_id=etf.id).delete()
-        deleted_a = db.query(Allocation).filter_by(etf_id=etf.id).delete()
+        as_of = args.valid_date
+        deleted_h = db.query(Holding).filter_by(etf_id=etf.identity_id, date=as_of).delete()
+        deleted_a = db.query(Allocation).filter_by(etf_id=etf.identity_id, date=as_of).delete()
         if deleted_h:
-            print(f"Removed {deleted_h} existing holdings for {etf.ticker}")
+            print(f"Removed {deleted_h} existing holdings for {etf.isin}")
         if deleted_a:
-            print(f"Removed {deleted_a} existing allocations for {etf.ticker}")
+            print(f"Removed {deleted_a} existing allocations for {etf.isin}")
 
         inserted = 0
         skipped = 0
         country_totals: dict[str, float] = {}
         sector_totals: dict[str, float] = {}
-        unmapped_locations: dict[str, float] = {}  # full name -> weight sum for unmapped countries
+        unmapped_locations: dict[str, float] = {}
 
         for _, row in df.iterrows():
-            ident  = str(row[id_col]).strip()[:12]       # ISIN (preferred) or ticker
-            sym    = str(row[ticker_col]).strip() if ticker_col and pd.notna(row.get(ticker_col, '')) else ident
-            name   = str(row[name_col]).strip()[:255] if name_col else ident
+            ident = str(row[id_col]).strip()[:12]
+            sym = str(row[ticker_col]).strip() if ticker_col and pd.notna(row.get(ticker_col, "")) else ident
+            name = str(row[name_col]).strip()[:255] if name_col else ident
             weight = float(row[weight_col])
             if weight <= 0:
                 skipped += 1
                 continue
 
-            # Country lookup uses ticker symbol (not ISIN) for yfinance compatibility
             if args.no_country:
                 country = ""
             elif location_col and pd.notna(row[location_col]):
@@ -189,13 +187,12 @@ def main() -> None:
             else:
                 country = _lookup_country(sym)
 
-            # Sector from CSV column
             sector = "Equity"
             if sector_col and pd.notna(row[sector_col]):
                 sector = str(row[sector_col]).strip() or "Equity"
 
             db.add(Holding(
-                etf_id=etf.id,
+                etf_id=etf.identity_id,
                 date=as_of,
                 instrument_isin=ident,
                 instrument_name=name,
@@ -206,7 +203,6 @@ def main() -> None:
             inserted += 1
             print(f"  {ident:12s}  {sym:8s}  {weight:7.4f}%  {country or '??':4s}  {sector}")
 
-            # Accumulate allocation totals
             bucket = country if country else "Other"
             country_totals[bucket] = country_totals.get(bucket, 0.0) + weight
             if sector_col and sector:
@@ -219,7 +215,7 @@ def main() -> None:
 
         if cash_weight > 0:
             db.add(Holding(
-                etf_id=etf.id,
+                etf_id=etf.identity_id,
                 date=as_of,
                 instrument_isin="CASH",
                 instrument_name="Cash & Equivalents",
@@ -228,7 +224,7 @@ def main() -> None:
                 country="",
             ))
             inserted += 1
-            sector_totals["Cash"]  = sector_totals.get("Cash", 0.0) + cash_weight
+            sector_totals["Cash"] = sector_totals.get("Cash", 0.0) + cash_weight
             country_totals["Cash"] = country_totals.get("Cash", 0.0) + cash_weight
 
         # Normalize: both country and sector include cash, so both normalize to 100%.
@@ -243,14 +239,14 @@ def main() -> None:
         alloc_count = 0
         for country, weight in country_totals.items():
             db.add(Allocation(
-                etf_id=etf.id, date=as_of,
+                etf_id=etf.identity_id, date=as_of,
                 type="country", bucket=country,
                 weight=float(round(weight, 4)),
             ))
             alloc_count += 1
         for sector, weight in sector_totals.items():
             db.add(Allocation(
-                etf_id=etf.id, date=as_of,
+                etf_id=etf.identity_id, date=as_of,
                 type="sector", bucket=sector,
                 weight=float(round(weight, 4)),
             ))
@@ -281,16 +277,15 @@ def main() -> None:
         elif not sector_col:
             print("\n-- Sector allocations: no 'Sector' column found in CSV --")
 
-        # Cash detail
         if cash_weight > 0:
             print(f"\n-- Cash & Equivalents ({cash_weight:.4f}% total, stored as holding + sector allocation) --")
             for _, row in excluded_df.iterrows():
-                sym  = str(row[ticker_col]).strip()[:12]
+                sym = str(row[ticker_col]).strip()[:12]
                 name = str(row[name_col]).strip()[:50] if name_col else ""
-                cls  = str(row[assetcls_col]).strip() if assetcls_col else "?"
-                w    = pd.to_numeric(row[weight_col], errors='coerce') or 0.0
-                if w > 0:
-                    print(f"  {sym:12s}  {w:7.4f}%  [{cls}]  {name}")
+                asset_class = str(row[assetcls_col]).strip() if assetcls_col else "?"
+                weight = pd.to_numeric(row[weight_col], errors="coerce") or 0.0
+                if weight > 0:
+                    print(f"  {sym:12s}  {weight:7.4f}%  [{asset_class}]  {name}")
 
     except Exception as exc:
         db.rollback()

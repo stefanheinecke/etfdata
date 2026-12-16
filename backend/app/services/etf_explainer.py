@@ -16,6 +16,7 @@ from app.schemas import ETF, ETFExplanation
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot
 from app.services.scoring_service import compute_trueetf_scores
+from app.services.etf_history import get_fund_size
 
 OPENAI_MODEL = os.getenv("OPENAI_EXPLAIN_MODEL", "gpt-4o-mini")
 
@@ -58,6 +59,7 @@ def _top_buckets(snapshot: Dict, limit: int = 10) -> str:
 def build_etf_context(db: Session, etf: ETF) -> str:
     """Assemble a compact, structured plain-text summary of everything known
     about this ETF in the DB, to be used as grounding context for the LLM."""
+    fund_size = get_fund_size(db, etf.identity_id)
     lines = [
         f"ETF name: {etf.name}",
         f"ISIN: {etf.isin}",
@@ -69,14 +71,14 @@ def build_etf_context(db: Session, etf: ETF) -> str:
         f"Replication method: {etf.replication_method or 'unavailable'}",
         f"Benchmark/index tracked: {etf.benchmark or 'unavailable'}",
         f"TER (total expense ratio): {f'{etf.ter}%' if etf.ter is not None else 'unavailable'}",
-        f"Fund size (own currency): {etf.fund_size if etf.fund_size is not None else 'unavailable'}",
+        f"Fund size (own currency): {fund_size if fund_size is not None else 'unavailable'}",
     ]
 
     if equity_analytics_supported(etf.asset_class):
-        holdings = _holdings_snapshot(db, etf.id)
-        country = _allocation_snapshot(db, etf.id, "country")
-        sector = _allocation_snapshot(db, etf.id, "sector")
-        currency = _allocation_snapshot(db, etf.id, "currency")
+        holdings = _holdings_snapshot(db, etf.identity_id)
+        country = _allocation_snapshot(db, etf.identity_id, "country")
+        sector = _allocation_snapshot(db, etf.identity_id, "sector")
+        currency = _allocation_snapshot(db, etf.identity_id, "currency")
 
         lines.append(f"\nNumber of holdings: {len(holdings['weights']) if holdings['status'] == 'available' else 'unavailable'}")
         lines.append("Top holdings by weight:")
@@ -90,7 +92,7 @@ def build_etf_context(db: Session, etf: ETF) -> str:
     else:
         lines.append("\nHoldings/allocation breakdown: unavailable for this asset class.")
 
-    score_rows = compute_trueetf_scores(db, etf_ids=[etf.id])
+    score_rows = compute_trueetf_scores(db, etf_ids=[etf.identity_id])
     score = score_rows[0] if score_rows else None
     if score and score.get("status") == "available":
         lines.append(f"\nTrueETF Quality Score: {score['trueetf_score']}/10 (1 = very poor, 10 = excellent)")
@@ -124,7 +126,7 @@ def _store(db: Session, etf_id, text: str, model: str) -> datetime:
 def generate_etf_explanation(db: Session, etf: ETF, force: bool = False) -> Dict:
     """Return a cached explanation, or generate + cache a new one."""
     if not force:
-        cached = _load_cached(db, etf.id)
+        cached = _load_cached(db, etf.identity_id)
         if cached is not None:
             return {"text": cached.text, "model": cached.model,
                     "generated_at": cached.generated_at.isoformat(), "cached": True}
@@ -147,5 +149,5 @@ def generate_etf_explanation(db: Session, etf: ETF, force: bool = False) -> Dict
         max_tokens=600,
     )
     text = response.choices[0].message.content.strip()
-    generated_at = _store(db, etf.id, text, OPENAI_MODEL)
+    generated_at = _store(db, etf.identity_id, text, OPENAI_MODEL)
     return {"text": text, "model": OPENAI_MODEL, "generated_at": generated_at.isoformat(), "cached": False}

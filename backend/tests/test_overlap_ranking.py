@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,7 +55,9 @@ class OverlapRankingTests(unittest.TestCase):
         query.filter.return_value = query
         query.first.return_value = SimpleNamespace(asset_class="Equities")
         query.all.side_effect = [first, second]
-        return load_calculate_overlap()(db, [A, B], overlap_date="2026-09-08")
+        with patch("app.services.analytics_service.get_etf_version",
+                   return_value=SimpleNamespace(asset_class="Equities")):
+            return load_calculate_overlap()(db, [A, B], overlap_date="2026-09-08")
 
     def test_provider_baskets_rank_nvidia_before_apple(self):
         baskets = []

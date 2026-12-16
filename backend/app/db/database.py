@@ -41,6 +41,11 @@ def init_db():
     Base.metadata.create_all(bind=engine)
     # Additive column migrations (idempotent via IF NOT EXISTS)
     with engine.connect() as conn:
+        from pathlib import Path
+        migration_path = Path(__file__).resolve().parents[3] / "db" / "migrations" / "005_etf_history.sql"
+        if not migration_path.exists():
+            migration_path = Path(__file__).resolve().parents[2] / "db" / "migrations" / "005_etf_history.sql"
+        conn.execute(text(migration_path.read_text(encoding="utf-8")))
         conn.execute(text("""
             DO $$ BEGIN
                 IF EXISTS (
@@ -97,9 +102,6 @@ def init_db():
         conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS wkn VARCHAR(20)"))
         conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS num_constituents INTEGER"))
         conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS data_source VARCHAR(50)"))
-        # fund_size was originally created as INTEGER; widen to BIGINT to match the model
-        # (large-AUM funds in JPY/other low-denomination currencies overflow 32-bit int)
-        conn.execute(text("ALTER TABLE etfs ALTER COLUMN fund_size TYPE BIGINT"))
         conn.execute(text("ALTER TABLE etfs ALTER COLUMN isin SET NOT NULL"))
         conn.execute(text("ALTER TABLE etfs ALTER COLUMN provider DROP NOT NULL"))
         conn.execute(text("ALTER TABLE etfs ALTER COLUMN domicile DROP NOT NULL"))
@@ -123,7 +125,6 @@ def init_db():
             END $$;
         """))
         
-        from pathlib import Path
         migration = Path(__file__).with_name("holdings_isin_unique.sql").read_text(encoding="utf-8")
         conn.execute(text(migration))
         

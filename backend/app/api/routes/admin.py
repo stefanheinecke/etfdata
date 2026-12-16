@@ -34,6 +34,7 @@ class ETFUpdateBody(BaseModel):
     provider: Optional[str] = None
     domicile: Optional[str] = None
     fund_size: Optional[int] = None
+    valid_date: Optional[date_type] = None
     dividend_policy: Optional[str] = None
     replication_method: Optional[str] = None
 
@@ -159,10 +160,11 @@ def import_prices_ishares_endpoint(
     from app.services.price_fetcher_ishares import fetch_prices_ishares
 
     etf_isin = isin.strip().upper()
-    etf = db.query(ETF).filter(ETF.isin == etf_isin).first()
+    from app.api.utils import resolve_etf
+    etf = resolve_etf(db, etf_isin)
     if not etf:
         raise HTTPException(status_code=404, detail=f"ETF with ISIN {etf_isin} not found")
-    result = fetch_prices_ishares(etf.id, etf_isin, db)
+    result = fetch_prices_ishares(etf.identity_id, etf_isin, db)
     if not result["success"]:
         raise HTTPException(status_code=502, detail=result["error"])
     return result
@@ -185,10 +187,11 @@ def import_prices_ishares_bulk_endpoint(
     already have at least one Performance row, so re-running the job is cheap;
     pass only_missing=false to force a full re-fetch for every matched ETF."""
     from app.schemas import ETF, Performance
+    from app.services.etf_history import latest_etf_query, get_etf_version
 
     db = SessionLocal()
     try:
-        query = db.query(ETF)
+        query = latest_etf_query(db)
         if isins:
             isin_list = [i.strip().upper() for i in isins.split(",") if i.strip()]
             query = query.filter(ETF.isin.in_(isin_list))
@@ -198,10 +201,10 @@ def import_prices_ishares_bulk_endpoint(
 
         if only_missing and etfs:
             have_prices = {row[0] for row in db.query(Performance.etf_id).filter(
-                Performance.etf_id.in_([e.id for e in etfs])).distinct().all()}
-            etfs = [e for e in etfs if e.id not in have_prices]
+                Performance.etf_id.in_([e.identity_id for e in etfs])).distinct().all()}
+            etfs = [e for e in etfs if e.identity_id not in have_prices]
 
-        etf_ids = [e.id for e in etfs]
+        etf_ids = [e.identity_id for e in etfs]
     finally:
         db.close()
 
@@ -218,12 +221,12 @@ def import_prices_ishares_bulk_endpoint(
         db2 = SessionLocal()
         try:
             for i, etf_id in enumerate(etf_ids):
-                etf = db2.query(ETF).filter(ETF.id == etf_id).first()
+                etf = get_etf_version(db2, etf_id)
                 if not etf:
                     continue
                 _refresh_jobs[job_id].update({"done": i, "current_ticker": etf.isin})
                 try:
-                    result = fetch_prices_ishares(etf.id, etf.isin, db2)
+                    result = fetch_prices_ishares(etf.identity_id, etf.isin, db2)
                     if result["success"]:
                         _refresh_jobs[job_id]["total_rows_upserted"] += result["price_count"]
                         _refresh_jobs[job_id]["etfs"].append(
@@ -548,6 +551,7 @@ def import_etf_endpoint(
     isin: Optional[str] = None,
     name: Optional[str] = None,
     ter: Optional[float] = None,
+    valid_date: Optional[date_type] = None,
     csv_file: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
     _: None = Depends(verify_admin_secret),
@@ -558,7 +562,8 @@ def import_etf_endpoint(
     csv_bytes = csv_file.file.read() if csv_file else None
     logs: list = []
     try:
-        result = import_etf(symbol, csv_bytes, db, logs, isin_override=isin, name_override=name, ter_override=ter)
+        result = import_etf(symbol, csv_bytes, db, logs, isin_override=isin, name_override=name,
+                    ter_override=ter, valid_date=valid_date)
         return {"status": "ok", "logs": logs, **result}
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -642,11 +647,11 @@ def reset(
     _: None = Depends(verify_admin_secret),
 ):
     """Delete all ETF data (holdings, allocations, performance, ETFs) from the database."""
-    from app.schemas import ETF, Holding, Allocation, Performance
+    from app.schemas import ETFIdentity, Holding, Allocation, Performance
     db.query(Holding).delete()
     db.query(Allocation).delete()
     db.query(Performance).delete()
-    db.query(ETF).delete()
+    db.query(ETFIdentity).delete()
     db.commit()
     return {"reset": True, "message": "All ETF data deleted. Run /admin/import-ishares to import real data."}
 
@@ -658,11 +663,13 @@ def delete_etf(
     _: None = Depends(verify_admin_secret),
 ):
     """Delete a single ETF and all its holdings, allocations and performance data."""
-    from app.schemas import ETF
-    etf = db.query(ETF).filter(ETF.id == etf_id).first()
-    if not etf:
+    from app.schemas import ETFIdentity
+    from app.services.etf_history import resolve_identity_id
+    identity_id = resolve_identity_id(db, str(etf_id))
+    identity = db.query(ETFIdentity).filter(ETFIdentity.id == identity_id).first() if identity_id else None
+    if not identity:
         raise HTTPException(status_code=404, detail="ETF not found")
-    db.delete(etf)
+    db.delete(identity)
     db.commit()
 
 
@@ -673,12 +680,14 @@ def delete_etfs(
     _: None = Depends(verify_admin_secret),
 ):
     """Delete multiple ETFs by ID list. Returns count of deleted records."""
-    from app.schemas import ETF
+    from app.schemas import ETFIdentity
+    from app.services.etf_history import resolve_identity_id
     deleted = 0
     for etf_id in etf_ids:
-        etf = db.query(ETF).filter(ETF.id == etf_id).first()
-        if etf:
-            db.delete(etf)
+        identity_id = resolve_identity_id(db, str(etf_id))
+        identity = db.query(ETFIdentity).filter(ETFIdentity.id == identity_id).first() if identity_id else None
+        if identity:
+            db.delete(identity)
             deleted += 1
     db.commit()
     return {"deleted": deleted}
@@ -691,14 +700,14 @@ def delete_etf_by_isin(
     _: None = Depends(verify_admin_secret),
 ):
     """Delete an ETF by ISIN and all its holdings, allocations, and performance data."""
-    from app.schemas import ETF
+    from app.schemas import ETFIdentity
     isin_upper = isin.strip().upper()
-    etf = db.query(ETF).filter(ETF.isin == isin_upper).first()
-    if not etf:
+    identity = db.query(ETFIdentity).filter(ETFIdentity.isin == isin_upper).first()
+    if not identity:
         raise HTTPException(status_code=404, detail=f"ETF with ISIN {isin_upper} not found")
     
     # Delete cascades to holdings, allocations, performance via foreign keys
-    db.delete(etf)
+    db.delete(identity)
     db.commit()
     return {"deleted": True, "isin": isin_upper, "message": f"ETF {isin_upper} and all related data removed"}
 
@@ -712,11 +721,13 @@ def update_etf_metadata(
 ):
     """Update ETF metadata fields. Only provided fields are changed."""
     from decimal import Decimal
-    from app.schemas import ETF
-    etf = db.query(ETF).filter(ETF.id == etf_id).first()
-    if not etf:
+    from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
+    current = get_etf(db, str(etf_id))
+    if not current:
         raise HTTPException(status_code=404, detail="ETF not found")
-    for field, value in body.dict(exclude_none=True).items():
+    valid_date = body.valid_date or date_type.today()
+    etf, _ = create_or_get_etf_version(db, current.isin, valid_date)
+    for field, value in body.dict(exclude_none=True, exclude={"valid_date", "fund_size"}).items():
         if field == "ter" and value is not None:
             setattr(etf, field, Decimal(str(value)))
         elif field == "isin" and value:
@@ -727,13 +738,14 @@ def update_etf_metadata(
             setattr(etf, field, value.strip().upper()[:3])
         else:
             setattr(etf, field, value or None)
+    upsert_fund_size(db, etf.identity_id, body.fund_size, valid_date)
     db.commit()
     db.refresh(etf)
     return {
-        "id": str(etf.id), "name": etf.name,
+        "id": str(etf.identity_id), "valid_date": etf.valid_date.isoformat(), "name": etf.name,
         "isin": etf.isin, "ter": float(etf.ter) if etf.ter else None,
         "currency": etf.currency, "provider": etf.provider,
-        "domicile": etf.domicile, "fund_size": etf.fund_size,
+        "domicile": etf.domicile, "fund_size": get_fund_size(db, etf.identity_id, valid_date),
         "benchmark": etf.benchmark, "dividend_policy": etf.dividend_policy,
         "replication_method": etf.replication_method,
     }
@@ -799,12 +811,13 @@ def add_holding(
 ):
     """Add a new holding row to an ETF."""
     from decimal import Decimal
-    from app.schemas import ETF, Holding
-    etf = db.query(ETF).filter(ETF.id == etf_id).first()
+    from app.api.utils import resolve_etf
+    from app.schemas import Holding
+    etf = resolve_etf(db, str(etf_id), body.date)
     if not etf:
         raise HTTPException(status_code=404, detail="ETF not found")
     h = Holding(
-        etf_id=etf_id,
+        etf_id=etf.identity_id,
         date=body.date or date_type.today(),
         instrument_isin=(body.instrument_isin or "").strip().upper()[:12],
         instrument_name=(body.instrument_name or "")[:255],
@@ -849,9 +862,10 @@ async def upload_factsheet(
 
 
 class ETFImportRequest(BaseModel):
-    metadata: dict  # Must include 'isin' as the unique identifier
+    metadata: dict  # Must include 'isin' as the ETF identity key
     holdings: List[dict]
     date: Optional[date_type] = None
+    valid_date: Optional[date_type] = None
     eodhd_symbol: Optional[str] = None  # Optional: for fetching historical prices
 
 
@@ -932,40 +946,37 @@ async def import_etf_data(
     from app.schemas import ETF, Holding, Allocation
     from datetime import date as date_type
     from app.services.etf_import_service import upsert_eodhd_prices, _eodhd_token, _fetch_eodhd_currency
+    from app.services.etf_history import create_or_get_etf_version, upsert_fund_size
     
     isin = (request.metadata.get('isin') or '').strip().upper()
     
     if not isin:
         raise HTTPException(status_code=400, detail="ISIN is required in metadata")
     
-    # Check if ETF already exists
-    existing_etf = db.query(ETF).filter(ETF.isin == isin).first()
-    if existing_etf:
-        raise HTTPException(status_code=409, detail=f"ETF with ISIN {isin} already exists")
+    holding_date = request.date or date_type.today()
+    valid_date = request.valid_date or holding_date
     
     try:
-        # Create ETF
         domicile = request.metadata.get('domicile')
-        etf = ETF(
-            isin=isin,
-            name=request.metadata.get('name', isin),
-            provider=request.metadata.get('provider'),
-            domicile=domicile.strip().upper()[:2] if domicile else None,
-            ter=Decimal(str(request.metadata.get('ter', 0))) if request.metadata.get('ter') else None,
-            fund_size=request.metadata.get('fund_size'),
-            benchmark=request.metadata.get('benchmark'),
-            currency=request.metadata.get('currency', 'USD'),
-            replication_method=request.metadata.get('replication_method'),
-            dividend_policy=request.metadata.get('dividend_policy'),
-        )
-        db.add(etf)
-        db.flush()  # Get the ETF ID
-        
-        # Add holdings
-        holding_date = request.date or date_type.today()
+        etf, created = create_or_get_etf_version(db, isin, valid_date, {
+            "name": request.metadata.get('name', isin),
+            "provider": request.metadata.get('provider'),
+            "domicile": domicile.strip().upper()[:2] if domicile else None,
+            "ter": Decimal(str(request.metadata.get('ter', 0))) if request.metadata.get('ter') else None,
+            "benchmark": request.metadata.get('benchmark'),
+            "currency": request.metadata.get('currency', 'USD'),
+            "replication_method": request.metadata.get('replication_method'),
+            "dividend_policy": request.metadata.get('dividend_policy'),
+        })
+        if not created:
+            raise HTTPException(status_code=409, detail=f"ETF {isin} already has a metadata version for {valid_date}")
+        upsert_fund_size(db, etf.identity_id, request.metadata.get('fund_size'), valid_date)
+        db.flush()
+
+        # Add holdings to the selected ETF identity
         for holding_data in request.holdings:
             holding = Holding(
-                etf_id=etf.id,
+                etf_id=etf.identity_id,
                 date=holding_date,
                 instrument_isin=(holding_data.get('instrument_isin') or '').strip().upper()[:12] or None,
                 instrument_name=(holding_data.get('instrument_name') or '')[:255],
@@ -978,7 +989,7 @@ async def import_etf_data(
         db.flush()  # Flush holdings before creating allocations
         
         # Create allocations from holdings (for donut charts)
-        holdings = db.query(Holding).filter(Holding.etf_id == etf.id, Holding.date == holding_date).all()
+        holdings = db.query(Holding).filter(Holding.etf_id == etf.identity_id, Holding.date == holding_date).all()
         total_weight = sum(float(h.weight) for h in holdings if h.weight)
         
         # Country allocations
@@ -990,7 +1001,7 @@ async def import_etf_data(
         for country, weight in country_totals.items():
             if weight > 0:
                 pct = round(weight / total_weight * 100, 4) if total_weight > 0 else 0
-                db.add(Allocation(etf_id=etf.id, date=holding_date, type="country", bucket=country, weight=pct))
+                db.add(Allocation(etf_id=etf.identity_id, date=holding_date, type="country", bucket=country, weight=pct))
         
         # Sector allocations
         sector_totals = {}
@@ -1001,7 +1012,7 @@ async def import_etf_data(
         for sector, weight in sector_totals.items():
             if weight > 0:
                 pct = round(weight / total_weight * 100, 4) if total_weight > 0 else 0
-                db.add(Allocation(etf_id=etf.id, date=holding_date, type="sector", bucket=sector, weight=pct))
+                db.add(Allocation(etf_id=etf.identity_id, date=holding_date, type="sector", bucket=sector, weight=pct))
         
         # Currency allocations — derived from holding country codes
         _COUNTRY_CURRENCY = {
@@ -1025,7 +1036,7 @@ async def import_etf_data(
         for currency, weight in currency_totals.items():
             if weight > 0:
                 pct = round(weight / total_weight * 100, 4) if total_weight > 0 else 0
-                db.add(Allocation(etf_id=etf.id, date=holding_date, type="currency", bucket=currency, weight=pct))
+                db.add(Allocation(etf_id=etf.identity_id, date=holding_date, type="currency", bucket=currency, weight=pct))
         
         db.commit()
         db.refresh(etf)
@@ -1045,7 +1056,7 @@ async def import_etf_data(
                     # Detect currency for this specific listing
                     actual_currency = _fetch_eodhd_currency(request.eodhd_symbol, token, []) or etf.currency or "USD"
                     price_count = upsert_eodhd_prices(
-                        etf_id=etf.id,
+                        etf_id=etf.identity_id,
                         eodhd_symbol=request.eodhd_symbol.strip().upper(),
                         token=token,
                         db=db,
@@ -1062,7 +1073,7 @@ async def import_etf_data(
             try:
                 from app.services.price_fetcher_yfinance import fetch_prices_yfinance
                 result = fetch_prices_yfinance(
-                    etf_id=etf.id,
+                    etf_id=etf.identity_id,
                     isin=etf.isin,
                     etf_name=etf.name,
                     db=db,
@@ -1091,7 +1102,8 @@ async def import_etf_data(
         return {
             "status": "success",
             "etf": {
-                "id": str(etf.id),
+                "id": str(etf.identity_id),
+                "valid_date": etf.valid_date.isoformat(),
                 "isin": etf.isin,
                 "name": etf.name,
                 "provider": etf.provider,
@@ -1101,6 +1113,9 @@ async def import_etf_data(
                 "price_error": price_error,
             }
         }
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=f"Failed to import ETF: {str(e)}")

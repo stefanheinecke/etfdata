@@ -1,27 +1,17 @@
 from uuid import UUID
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
-from app.schemas import ETF
+from datetime import date
+from app.services.etf_history import get_etf
 
 
-def resolve_etf(db: Session, etf_ref: str) -> ETF:
-    """Resolve an ETF by UUID string or ISIN (case-insensitive).
+def resolve_etf(db: Session, etf_ref: str, valid_date: date | None = None):
+    """Resolve the ETF version valid on the requested date (today by default).
 
-    Tries UUID parse first; falls back to ISIN lookup.
+    UUIDs may identify the stable ETF identity or any historical version.
     Raises HTTP 404 if not found.
     """
-    etf = None
-    try:
-        uid = UUID(str(etf_ref))
-        etf = db.query(ETF).filter(ETF.id == uid).first()
-    except (ValueError, AttributeError):
-        pass
-
-    if etf is None:
-        # Try ISIN lookup (case-insensitive)
-        etf = db.query(ETF).filter(ETF.isin == str(etf_ref).upper()).first()
-
+    etf = get_etf(db, etf_ref, valid_date)
     if etf is None:
         raise HTTPException(status_code=404, detail=f"ETF '{etf_ref}' not found")
-
     return etf

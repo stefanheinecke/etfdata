@@ -22,12 +22,12 @@ async def calculate_exposure(
     api_key: APIKey = Depends(verify_api_key)
 ):
     resolved_portfolio = [
-        {"etf_id": str(resolve_etf(db, item["etf_id"]).id), "weight": item["weight"]}
+        {"etf_id": str(resolve_etf(db, item["etf_id"], date).identity_id), "weight": item["weight"]}
         for item in request.portfolio
     ]
     exposure = AnalyticsService.calculate_portfolio_exposure(db, resolved_portfolio, date)
     etf_ids = [UUID(item["etf_id"]) for item in resolved_portfolio]
-    risk_metrics = AnalyticsService.calculate_risk_metrics(db, rf_rate, etf_ids=etf_ids)
+    risk_metrics = AnalyticsService.calculate_risk_metrics(db, rf_rate, etf_ids=etf_ids, valid_date=date)
     top_holdings = AnalyticsService.calculate_portfolio_top_holdings(db, resolved_portfolio, top_n=10, holdings_date=date)
 
     allocation_overlap = {}
@@ -53,7 +53,7 @@ async def pair_suggestions(
     Set include_replacements=true to also search the catalog for the replacement
     with the biggest overlap reduction (slower)."""
     resolved_portfolio = [
-        {"etf_id": str(resolve_etf(db, item["etf_id"]).id), "weight": item["weight"]}
+        {"etf_id": str(resolve_etf(db, item["etf_id"]).identity_id), "weight": item["weight"]}
         for item in request.portfolio
     ]
     return AnalyticsService.suggest_pair_replacements(db, resolved_portfolio,

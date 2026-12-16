@@ -21,6 +21,7 @@ from app.schemas import ETF, ETFScore
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot, allocation_diversity
 from app.services.fx_service import get_latest_rate
+from app.services.etf_history import get_etf_version, get_fund_size, latest_etf_query
 
 # ---------------------------------------------------------------------------
 # Scoring configuration
@@ -50,7 +51,7 @@ SCORE_RANGES = {
 # ---------------------------------------------------------------------------
 # Raw metric computation for a single ETF
 # ---------------------------------------------------------------------------
-def _compute_raw_metrics(db: Session, etf: ETF) -> Optional[Dict]:
+def _compute_raw_metrics(db: Session, etf: ETF, valid_date=None) -> Optional[Dict]:
     """
     Compute the 6 TrueETF Quality Score metrics from existing DB tables.
     Returns None if the asset class doesn't support equity-style holdings analytics.
@@ -59,7 +60,7 @@ def _compute_raw_metrics(db: Session, etf: ETF) -> Optional[Dict]:
         return None
 
     # ── Holdings: HHI ────────────────────────────────────────────────────────
-    snapshot = _holdings_snapshot(db, etf.id)
+    snapshot = _holdings_snapshot(db, etf.identity_id, valid_date)
     hhi = None
     num_holdings = None
     if snapshot["status"] == "available":
@@ -67,9 +68,9 @@ def _compute_raw_metrics(db: Session, etf: ETF) -> Optional[Dict]:
         hhi = sum(w * w for w in snapshot["weights"].values())
 
     # ── Allocations: country, sector, and currency diversification ─────────
-    country = _allocation_snapshot(db, etf.id, "country")
-    sector = _allocation_snapshot(db, etf.id, "sector")
-    currency = _allocation_snapshot(db, etf.id, "currency")
+    country = _allocation_snapshot(db, etf.identity_id, "country", valid_date)
+    sector = _allocation_snapshot(db, etf.identity_id, "sector", valid_date)
+    currency = _allocation_snapshot(db, etf.identity_id, "currency", valid_date)
     geo_div, sector_div, currency_div = (
         allocation_diversity(country), allocation_diversity(sector), allocation_diversity(currency),
     )
@@ -77,10 +78,11 @@ def _compute_raw_metrics(db: Session, etf: ETF) -> Optional[Dict]:
     # ── Fund size: convert to USD for a currency-neutral comparison ────────
     fund_size_usd = None
     fund_size_log10 = None
-    if etf.fund_size and etf.currency:
+    fund_size = get_fund_size(db, etf.identity_id, valid_date)
+    if fund_size and etf.currency:
         rate = get_latest_rate(db, etf.currency)
         if rate:
-            fund_size_usd = etf.fund_size * rate
+            fund_size_usd = fund_size * rate
             if fund_size_usd > 0:
                 fund_size_log10 = math.log10(fund_size_usd)
 
@@ -118,8 +120,8 @@ def _absolute_score(metric: str, value: float) -> float:
 # ---------------------------------------------------------------------------
 # Score a single ETF (no caching — always recomputes from raw data)
 # ---------------------------------------------------------------------------
-def _score_one_etf(db: Session, etf: ETF) -> Dict:
-    raw = _compute_raw_metrics(db, etf)
+def _score_one_etf(db: Session, etf: ETF, valid_date=None) -> Dict:
+    raw = _compute_raw_metrics(db, etf, valid_date)
     if raw is None:
         return {
             "trueetf_score": None, "insufficient_data": True, "status": "unavailable",
@@ -172,6 +174,7 @@ def compute_trueetf_scores(
     db: Session,
     etf_ids: Optional[List[UUID]] = None,
     force_recalculate: bool = False,
+    valid_date=None,
 ) -> List[Dict]:
     """
     Compute TrueETF Score for all ETFs (or a UUID-filtered subset).
@@ -179,29 +182,34 @@ def compute_trueetf_scores(
     "Recalculate All Scores" action) or no cache entry exists yet for an ETF.
     Returns list sorted by score descending (None scores last).
     """
-    query = db.query(ETF)
+    query = latest_etf_query(db, valid_date)
     if etf_ids is not None:
-        query = query.filter(ETF.id.in_(etf_ids))
+        query = query.filter(ETF.identity_id.in_(etf_ids))
     etfs = query.order_by(ETF.isin).all()
 
     cached_by_id = {}
     if not force_recalculate and etfs:
-        cached_rows = db.query(ETFScore).filter(ETFScore.etf_id.in_([e.id for e in etfs])).all()
+        cached_rows = db.query(ETFScore).filter(ETFScore.etf_id.in_([e.identity_id for e in etfs])).all()
         cached_by_id = {row.etf_id: row for row in cached_rows}
 
     results = []
     for etf in etfs:
         supported = equity_analytics_supported(etf.asset_class)
-        cached = cached_by_id.get(etf.id)
+        identity_id = etf.identity_id
+        cached = cached_by_id.get(identity_id)
+        expected_valid_date = etf.valid_date.isoformat()
+        if cached is not None and cached.data.get("valid_date") != expected_valid_date:
+            cached = None
         if cached is not None:
             payload = dict(cached.data)
             calculated_at = cached.calculated_at
         else:
-            payload = _score_one_etf(db, etf)
-            calculated_at = _store_score(db, etf.id, payload)
+            payload = _score_one_etf(db, etf, valid_date)
+            payload["valid_date"] = expected_valid_date
+            calculated_at = _store_score(db, identity_id, payload)
 
         results.append({
-            "etf_id": str(etf.id),
+            "etf_id": str(identity_id),
             "isin": etf.isin,
             "name": etf.name,
             "asset_class": normalize_asset_class(etf.asset_class),

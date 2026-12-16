@@ -29,7 +29,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-from app.schemas import ETF
+from app.schemas import ETF, FundSize
+from app.services.etf_history import create_or_get_etf_version, upsert_fund_size
 
 # ---------------------------------------------------------------------------
 # Normalization tables
@@ -250,17 +251,24 @@ def parse_ishares(path: str) -> list[dict]:
 def upsert(db, rows: list[dict], source_label: str) -> dict:
     created, updated, log = 0, 0, []
     for row in rows:
-        etf = db.query(ETF).filter_by(isin=row["isin"]).first()
-        if not etf:
-            etf = ETF(isin=row["isin"], name=row["name"] or row["isin"], provider=row["provider"])
-            db.add(etf)
+        etf, was_created = create_or_get_etf_version(db, row["isin"])
+        if was_created:
             created += 1
         else:
             updated += 1
-        for field in ("name", "provider", "domicile", "ter", "fund_size", "benchmark", "currency",
+        for field in ("name", "provider", "domicile", "ter", "benchmark", "currency",
                       "dividend_policy", "replication_method", "asset_class", "sfdr_classification",
                       "inception_date", "wkn", "num_constituents"):
             _set_if_empty(etf, field, row.get(field), source_label, log)
+        new_fund_size = row.get("fund_size")
+        existing_fund_size = db.query(FundSize).filter_by(
+            etf_id=etf.identity_id, valid_date=etf.valid_date
+        ).first()
+        if new_fund_size is not None:
+            if existing_fund_size is None:
+                upsert_fund_size(db, etf.identity_id, new_fund_size, etf.valid_date)
+            elif not _values_equal(existing_fund_size.fund_size, new_fund_size):
+                log.append(f"  [conflict] {etf.isin} fund_size: keeping '{existing_fund_size.fund_size}', {source_label} had '{new_fund_size}'")
         etf.data_source = source_label
     db.commit()
     return {"created": created, "updated": updated, "log": log}

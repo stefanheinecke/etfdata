@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ router = APIRouter(prefix="/scores", tags=["scores"])
 @router.get("/etfs")
 async def get_etf_scores(
     isins: Optional[str] = None,
+    valid_date: Optional[date] = None,
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key),
 ):
@@ -26,7 +28,7 @@ async def get_etf_scores(
 
     if isins:
         isin_list = [t.strip().upper() for t in isins.split(",") if t.strip()]
-        resolved = [resolve_etf(db, t) for t in isin_list]
-        etf_ids = [e.id for e in resolved]
+        resolved = [resolve_etf(db, t, valid_date) for t in isin_list]
+        etf_ids = [e.identity_id for e in resolved]
 
-    return compute_trueetf_scores(db, etf_ids=etf_ids)
+    return compute_trueetf_scores(db, etf_ids=etf_ids, valid_date=valid_date)

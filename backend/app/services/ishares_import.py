@@ -85,11 +85,12 @@ def refresh_daily_prices(db: Session, progress_cb=None) -> dict:
     import os
     from datetime import datetime, timedelta
     from app.services.etf_import_service import upsert_eodhd_prices
+    from app.services.etf_history import latest_etf_query
 
     token = os.getenv("EODHD_TOKEN")
     from_date = (datetime.utcnow() - timedelta(days=7)).strftime("%Y-%m-%d")
 
-    etfs = db.query(ETF).order_by(ETF.isin).all()
+    etfs = latest_etf_query(db).order_by(ETF.isin).all()
     total = len(etfs)
     total_rows = 0
     etf_results = []
@@ -107,7 +108,7 @@ def refresh_daily_prices(db: Session, progress_cb=None) -> dict:
         try:
             actual_currency = etf.currency or "USD"
             count = upsert_eodhd_prices(
-                etf_id=etf.id,
+                etf_id=etf.identity_id,
                 eodhd_symbol=eodhd_sym,
                 token=token,
                 db=db,

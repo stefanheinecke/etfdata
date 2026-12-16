@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import List, Optional
 from decimal import Decimal
 from uuid import UUID
-from pydantic import BaseModel, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 from app.services.asset_classes import normalize_asset_class, equity_analytics_supported
 
 class ETFBase(BaseModel):
@@ -12,6 +12,7 @@ class ETFBase(BaseModel):
     domicile: Optional[str] = None
     ter: Optional[Decimal] = None
     fund_size: Optional[int] = None
+    valid_date: date = Field(default_factory=date.today)
     benchmark: Optional[str] = None
     currency: Optional[str] = None
     dividend_policy: Optional[str] = None
@@ -22,6 +23,7 @@ class ETFCreate(ETFBase):
 
 class ETFResponse(ETFBase):
     id: UUID
+    valid_date: date = Field(default_factory=date.today)
     asset_class: str = "Unknown"
 
     @field_validator("asset_class", mode="before")

@@ -66,13 +66,15 @@ def import_holdings(db, etf_isin: str, holdings: list[dict]) -> dict:
     allocations are untouched. Additional providers can reuse the same format.
     """
     as_of, records = prepare_holdings(etf_isin, holdings)
-    from app.schemas import ETF, Holding
+    from app.schemas import Holding
+    from app.services.etf_history import get_etf
 
-    etf = db.query(ETF).filter_by(isin=etf_isin).with_for_update().first()
+    etf = get_etf(db, etf_isin, as_of)
     if etf is None:
         raise ValueError(f"ETF {etf_isin} not found; import its metadata first")
-    deleted = db.query(Holding).filter_by(etf_id=etf.id, date=as_of).delete(synchronize_session=False)
-    db.add_all([Holding(etf_id=etf.id, date=as_of, **row) for row in records])
+    identity_id = etf.identity_id
+    deleted = db.query(Holding).filter_by(etf_id=identity_id, date=as_of).delete(synchronize_session=False)
+    db.add_all([Holding(etf_id=identity_id, date=as_of, **row) for row in records])
     db.flush()
     return {"isin": etf_isin, "as_of": as_of.isoformat(), "imported": len(records), "replaced": deleted}
 

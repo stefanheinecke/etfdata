@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.schemas import ETF, Performance, Holding, Allocation
 from app.services.ishares_import import _COUNTRY_ISO, _lookup_country
+from app.services.etf_history import create_or_get_etf_version, upsert_fund_size
 
 _EODHD_BASE = "https://eodhd.com/api"
 
@@ -291,7 +292,7 @@ def _upload_performance(etf: ETF, eodhd_symbol: str, currency: str | None, db, l
 
     try:
         count = upsert_eodhd_prices(
-            etf_id=etf.id,
+            etf_id=etf.identity_id,
             eodhd_symbol=eodhd_symbol,
             token=token,
             db=db,
@@ -355,9 +356,9 @@ def _process_csv(csv_bytes: bytes, etf: ETF, db, logs: list) -> dict:
     if dupes:
         logs.append(f"Deduplicated {dupes} duplicate row(s) (same ISIN/exchange, weights summed).")
 
-    as_of = date.today()
-    deleted_h = db.query(Holding).filter_by(etf_id=etf.id).delete()
-    deleted_a = db.query(Allocation).filter_by(etf_id=etf.id).delete()
+    as_of = etf.valid_date
+    deleted_h = db.query(Holding).filter_by(etf_id=etf.identity_id, date=as_of).delete()
+    deleted_a = db.query(Allocation).filter_by(etf_id=etf.identity_id, date=as_of).delete()
     if deleted_h:
         logs.append(f"Removed {deleted_h} existing holdings.")
     if deleted_a:
@@ -388,7 +389,7 @@ def _process_csv(csv_bytes: bytes, etf: ETF, db, logs: list) -> dict:
             sector = str(row[sector_col]).strip() or "Equity"
 
         db.add(Holding(
-            etf_id=etf.id, date=as_of,
+            etf_id=etf.identity_id, date=as_of,
             instrument_isin=ident, instrument_name=name,
             weight=float(round(weight, 4)),
             sector=sector, country=country,
@@ -405,7 +406,7 @@ def _process_csv(csv_bytes: bytes, etf: ETF, db, logs: list) -> dict:
         cash_weight = pd.to_numeric(excluded_df[weight_col], errors="coerce").fillna(0).sum()
     if cash_weight > 0:
         db.add(Holding(
-            etf_id=etf.id, date=as_of,
+            etf_id=etf.identity_id, date=as_of,
             instrument_isin="CASH", instrument_name="Cash & Equivalents",
             weight=float(round(cash_weight, 4)),
             sector="Cash", country="",
@@ -424,10 +425,10 @@ def _process_csv(csv_bytes: bytes, etf: ETF, db, logs: list) -> dict:
 
     alloc_count = 0
     for bucket, w in country_totals.items():
-        db.add(Allocation(etf_id=etf.id, date=as_of, type="country", bucket=bucket, weight=float(round(w, 4))))
+        db.add(Allocation(etf_id=etf.identity_id, date=as_of, type="country", bucket=bucket, weight=float(round(w, 4))))
         alloc_count += 1
     for bucket, w in sector_totals.items():
-        db.add(Allocation(etf_id=etf.id, date=as_of, type="sector", bucket=bucket, weight=float(round(w, 4))))
+        db.add(Allocation(etf_id=etf.identity_id, date=as_of, type="sector", bucket=bucket, weight=float(round(w, 4))))
         alloc_count += 1
 
     logs.append(f"Inserted {inserted} holdings, {alloc_count} allocations. Skipped {skipped} (zero weight).")
@@ -446,6 +447,7 @@ def import_etf(
     isin_override: str | None = None,
     name_override: str | None = None,
     ter_override: float | None = None,
+    valid_date: date | None = None,
 ) -> dict:
     """Full ETF import pipeline driven by an EODHD symbol (e.g. 'EIMI.SW', 'SWDA.LSE').
 
@@ -540,44 +542,26 @@ def import_etf(
     logs.append(f"  name={name}, currency={currency}, ter={ter}%, isin={isin}, "
                 f"domicile={domicile}, provider={provider}, dividend_policy={div_policy}")
 
-    # ---- Upsert ETF row (use ISIN as primary key) ----
-    etf = db.query(ETF).filter(ETF.isin == isin).first()
-    if etf:
-        etf.name = name[:255]
-        if ter is not None:
-            etf.ter = Decimal(str(ter))
-        if fund_size is not None:
-            etf.fund_size = fund_size
-        if benchmark:
-            etf.benchmark = benchmark
-        if currency:
-            etf.currency = currency[:3].upper()
-        if div_policy:
-            etf.dividend_policy = div_policy
-        if provider:
-            etf.provider = provider
-        if domicile:
-            etf.domicile = domicile.strip().upper()[:2]
-        # Always persist the EODHD symbol so daily refresh can find it
-        etf.listings = {**(etf.listings or {}), "eodhd_symbol": eodhd_symbol}
-        db.commit()
-        db.refresh(etf)
-        logs.append(f"Updated existing ETF: {etf.name} (ISIN: {etf.isin}), id={etf.id}")
-    else:
-        etf = ETF(
-            isin=isin,
-            name=name[:255], provider=provider,
-            domicile=domicile.strip().upper()[:2] if domicile else None,
-            ter=Decimal(str(ter)) if ter is not None else None,
-            fund_size=fund_size, benchmark=benchmark,
-            currency=currency.strip().upper()[:3] if currency else None,
-            dividend_policy=div_policy,
-            listings={"eodhd_symbol": eodhd_symbol},
-        )
-        db.add(etf)
-        db.commit()
-        db.refresh(etf)
-        logs.append(f"Created new ETF: {etf.name} (ISIN: {etf.isin}), id={etf.id}")
+    etf, created = create_or_get_etf_version(db, isin, valid_date, {"name": name[:255]})
+    etf.name = name[:255]
+    if ter is not None:
+        etf.ter = Decimal(str(ter))
+    if benchmark:
+        etf.benchmark = benchmark
+    if currency:
+        etf.currency = currency[:3].upper()
+    if div_policy:
+        etf.dividend_policy = div_policy
+    if provider:
+        etf.provider = provider
+    if domicile:
+        etf.domicile = domicile.strip().upper()[:2]
+    etf.listings = {**(etf.listings or {}), "eodhd_symbol": eodhd_symbol}
+    upsert_fund_size(db, etf.identity_id, fund_size, etf.valid_date)
+    db.commit()
+    db.refresh(etf)
+    action = "Created" if created else "Updated"
+    logs.append(f"{action} ETF version: {etf.name} (ISIN: {etf.isin}, valid {etf.valid_date}), id={etf.identity_id}")
 
     # ---- Performance ----
     logs.append("Uploading performance data...")
@@ -593,14 +577,14 @@ def import_etf(
         db.commit()
     elif eodhd_holdings:
         logs.append(f"Importing {len(eodhd_holdings)} holdings from EODHD...")
-        as_of = date.today()
-        db.query(Holding).filter_by(etf_id=etf.id).delete()
-        db.query(Allocation).filter_by(etf_id=etf.id).delete()
+        as_of = etf.valid_date
+        db.query(Holding).filter_by(etf_id=etf.identity_id, date=as_of).delete()
+        db.query(Allocation).filter_by(etf_id=etf.identity_id, date=as_of).delete()
         country_totals: dict[str, float] = {}
         sector_totals:  dict[str, float] = {}
         for h in eodhd_holdings:
             db.add(Holding(
-                etf_id=etf.id, date=as_of,
+                etf_id=etf.identity_id, date=as_of,
                 instrument_isin=h["isin"][:50],
                 instrument_name=h["name"][:255],
                 weight=h["weight"],
@@ -621,11 +605,11 @@ def import_etf(
             sector_totals  = {k: v / st * 100 for k, v in sector_totals.items()}
         alloc_count = 0
         for bucket, w in country_totals.items():
-            db.add(Allocation(etf_id=etf.id, date=as_of, type="country",
+            db.add(Allocation(etf_id=etf.identity_id, date=as_of, type="country",
                               bucket=bucket, weight=round(w, 4)))
             alloc_count += 1
         for bucket, w in sector_totals.items():
-            db.add(Allocation(etf_id=etf.id, date=as_of, type="sector",
+            db.add(Allocation(etf_id=etf.identity_id, date=as_of, type="sector",
                               bucket=bucket, weight=round(w, 4)))
             alloc_count += 1
 
@@ -637,7 +621,7 @@ def import_etf(
         summary = {}
 
     return {
-        "etf_id": str(etf.id),
+        "etf_id": str(etf.identity_id),
         "isin": etf.isin,
         "name":   etf.name,
         **summary,

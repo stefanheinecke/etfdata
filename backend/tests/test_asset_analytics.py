@@ -13,11 +13,12 @@ from uuid import UUID, uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from app.schemas import ETF, Holding, Allocation, Performance, ETFScore
+from app.schemas import ETF, ETFIdentity, FundSize, Holding, Allocation, Performance, ETFScore
 from app.models import ETFResponse, ExposureRequest
 from app.services.asset_classes import normalize_asset_class, normalize_isin, normalize_bucket
 from app.services.analytics_service import AnalyticsService, _allocation_snapshot, _holdings_snapshot
 from app.services.scoring_service import compute_trueetf_scores, compute_portfolio_score
+from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
 
 DAY = date(2026, 9, 8)
 APPLE, MICROSOFT, NVIDIA = "US0378331005", "US5949181045", "US67066G1040"
@@ -32,7 +33,7 @@ class AssetResponseTests(unittest.TestCase):
                  ("multi asset", "Multi-Asset", False), ("Crypto", "Digital Assets", False)]
         for raw, category, supported in cases:
             with self.subTest(raw=raw):
-                etf = ETF(id=uuid4(), isin="IE00B4L5Y983", name="Test", asset_class=raw,
+                etf = ETF(id=uuid4(), isin="IE00B4L5Y983", name="Test", asset_class=raw, valid_date=DAY,
                           created_at=datetime.now(), updated_at=datetime.now())
                 result = ETFResponse.model_validate(etf).model_dump(mode="json")
                 self.assertEqual(result["asset_class"], category)
@@ -61,40 +62,68 @@ class AssetResponseTests(unittest.TestCase):
 class AnalyticsDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
-        for model in (ETF, Holding, Allocation, Performance, ETFScore):
+        for model in (ETFIdentity, ETF, FundSize, Holding, Allocation, Performance, ETFScore):
             model.__table__.create(self.engine)
         self.db = Session(self.engine)
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.db.close)
 
     def fund(self, asset="Equities"):
-        fund = ETF(id=uuid4(), isin=str(uuid4())[:12], name="Fund", provider="Test",
-                   asset_class=asset, ter=0.1)
+        isin = str(uuid4())[:12]
+        identity = ETFIdentity(id=uuid4(), isin=isin)
+        self.db.add(identity)
+        self.db.flush()
+        fund = ETF(id=uuid4(), identity_id=identity.id, valid_date=DAY, isin=isin,
+                   name="Fund", provider="Test", asset_class=asset, ter=0.1)
         self.db.add(fund)
         self.db.flush()
         return fund
 
+    def test_metadata_and_fund_size_are_selected_as_of_date(self):
+        isin = "IE00B4L5Y983"
+        identity = ETFIdentity(isin=isin)
+        self.db.add(identity)
+        self.db.flush()
+        prior_date = DAY - timedelta(days=30)
+        prior = ETF(identity_id=identity.id, valid_date=prior_date, isin=isin, name="Prior")
+        self.db.add(prior)
+        self.db.flush()
+
+        current, created = create_or_get_etf_version(self.db, isin, DAY, {"name": "Current"})
+        self.assertTrue(created)
+        self.assertNotEqual(prior.id, current.id)
+        self.assertEqual(get_etf(self.db, isin, prior_date).name, "Prior")
+        self.assertEqual(get_etf(self.db, isin, DAY).name, "Current")
+        self.assertEqual(get_etf(self.db, isin, DAY - timedelta(days=1)).name, "Prior")
+
+        upsert_fund_size(self.db, identity.id, 100, prior_date)
+        upsert_fund_size(self.db, identity.id, 200, DAY)
+        self.db.flush()
+        self.assertEqual(get_fund_size(self.db, identity.id, prior_date), 100)
+        self.assertEqual(get_fund_size(self.db, identity.id, DAY - timedelta(days=1)), 100)
+        self.assertEqual(get_fund_size(self.db, identity.id, DAY), 200)
+
     def holding(self, fund, isin=APPLE, weight=100, name="Apple", day=DAY, country="US", sector="Technology"):
-        self.db.add(Holding(id=uuid4(), etf_id=fund.id, date=day, instrument_isin=isin,
+        self.db.add(Holding(id=uuid4(), etf_id=fund.identity_id, date=day, instrument_isin=isin,
                             instrument_name=name, weight=weight, country=country, sector=sector))
         self.db.flush()
 
     def allocation(self, fund, kind, bucket, weight=100, day=DAY):
-        self.db.add(Allocation(id=uuid4(), etf_id=fund.id, date=day, type=kind, bucket=bucket, weight=weight))
+        self.db.add(Allocation(id=uuid4(), etf_id=fund.identity_id, date=day, type=kind, bucket=bucket, weight=weight))
         self.db.flush()
 
     def prices(self, fund):
         for i in range(260):
-            self.db.add(Performance(id=uuid4(), etf_id=fund.id, date=DAY - timedelta(days=260-i),
+            self.db.add(Performance(id=uuid4(), etf_id=fund.identity_id, date=DAY - timedelta(days=260-i),
                                     close_price=100 * math.exp(i * .001 + .01 * math.sin(i))))
         self.db.flush()
 
     def pair(self, a, b, day=None):
-        result = AnalyticsService.calculate_overlap(self.db, [a.id, b.id], day)
+        result = AnalyticsService.calculate_overlap(self.db, [a.identity_id, b.identity_id], day)
         return next(iter(result["matrix"].values())), result["common_holdings"]
 
     def portfolio(self, *funds):
-        return [{"etf_id": str(f.id), "weight": 100 / len(funds)} for f in funds]
+        return [{"etf_id": str(f.identity_id), "weight": 100 / len(funds)} for f in funds]
 
     def test_partial_exposure_retained_for_charts_not_overlap(self):
         a, b = self.fund(), self.fund()
@@ -105,7 +134,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(exposure["countries"], {"US": 60.0})
         self.assertEqual(exposure["exposure_coverage"]["country"]["status"], "partial")
         self.assertEqual(exposure["exposure_coverage"]["country"]["coverage"], 60.0)
-        pair = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "country")[0]
+        pair = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "country")[0]
         self.assertIsNone(pair["weight_overlap"])
         self.assertEqual(pair["status"], "unavailable")
 
@@ -115,7 +144,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.holding(fund)
         exposure = AnalyticsService.calculate_portfolio_exposure(self.db, self.portfolio(fund))
         self.assertEqual(exposure["currencies"], {})
-        holding = self.db.query(Holding).filter_by(etf_id=fund.id).one()
+        holding = self.db.query(Holding).filter_by(etf_id=fund.identity_id).one()
         holding.currency = "USD"
         self.db.flush()
         exposure = AnalyticsService.calculate_portfolio_exposure(self.db, self.portfolio(fund))
@@ -159,9 +188,10 @@ class AnalyticsDatabaseTests(unittest.TestCase):
                 db = MagicMock()
                 query = db.query.return_value
                 query.filter.return_value = query
-                query.first.return_value = SimpleNamespace(asset_class="Equities")
                 query.all.return_value = [SimpleNamespace(weight=weight, instrument_isin=APPLE)]
-                snapshot = _holdings_snapshot(db, uuid4(), DAY)
+                with patch("app.services.analytics_service.get_etf_version",
+                           return_value=SimpleNamespace(asset_class="Equities")):
+                    snapshot = _holdings_snapshot(db, uuid4(), DAY)
                 self.assertEqual(snapshot["status"], "unavailable")
                 self.assertEqual(snapshot["reason"], "Invalid holdings weights")
 
@@ -198,14 +228,14 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.allocation(a, "country", "US", 40)
         self.allocation(b, "country", "USA", 75, DAY-timedelta(days=1))
         self.allocation(b, "country", "Switzerland", 25, DAY-timedelta(days=1))
-        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "country")[0]
+        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "country")[0]
         self.assertEqual(row["weight_overlap"], 75)
         self.assertEqual(row["coverage_a"], 100)
         self.assertEqual(row["source_b"], "allocations")
         self.assertEqual(row["as_of_a"], DAY.isoformat())
         self.assertEqual(row["buckets"][0]["bucket"], "US")
         self.assertEqual(row["buckets"][1]["overlap"], 0)
-        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "country", DAY)[0]
+        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "country", DAY)[0]
         self.assertIsNone(row["weight_overlap"])
 
     def test_allocation_full_bucket_list_sorted_by_minimum(self):
@@ -215,7 +245,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         for i, sector in enumerate(sectors):
             self.allocation(a, "sector", sector, (i+1) / 66 * 100)
             self.allocation(b, "sector", sector, (11-i) / 66 * 100)
-        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id])[0]
+        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id])[0]
         self.assertEqual(row["status"], "available")
         self.assertEqual(len(row["buckets"]), 11)
         self.assertEqual(row["buckets"][0]["bucket"], "Communication Services")
@@ -226,14 +256,14 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         for fund in (a, b):
             self.allocation(fund, "country", "US", 96)
             self.allocation(fund, "country", "Other", 4)
-        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "country")[0]
+        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "country")[0]
         self.assertEqual(row["weight_overlap"], 96)
         self.assertEqual(row["coverage_a"], 96)
         self.assertEqual(len(row["buckets"]), 1)
         low = self.fund()
         self.allocation(low, "country", "US", 20)
         self.holding(low, country="US")  # Existing incomplete allocations must not fall back.
-        result = _allocation_snapshot(self.db, low.id, "country")
+        result = _allocation_snapshot(self.db, low.identity_id, "country")
         self.assertEqual(result["source"], "allocations")
         self.assertEqual(result["coverage"], 20)
         self.assertEqual(result["status"], "unavailable")
@@ -243,10 +273,10 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.holding(a, country="US", sector="Technology")
         self.holding(b, country="US", sector="Information Technology")
         self.holding(c, name="US Technology Company", country=None, sector=None)
-        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "sector")[0]
+        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "sector")[0]
         self.assertEqual(row["source_a"], "holdings")
         self.assertEqual(row["weight_overlap"], 100)
-        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, c.id], "sector")[0]
+        row = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, c.identity_id], "sector")[0]
         self.assertEqual(row["coverage_b"], 0)
         self.assertIsNone(row["weight_overlap"])
 
@@ -256,7 +286,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
                 fund = self.fund()
                 self.allocation(fund, "sector", "Technology", weight)
                 self.holding(fund)
-                result = _allocation_snapshot(self.db, fund.id, "sector")
+                result = _allocation_snapshot(self.db, fund.identity_id, "sector")
                 self.assertEqual(result["status"], expected)
                 self.assertEqual(result["source"], "allocations")
                 self.assertEqual(result["coverage"], weight)
@@ -266,8 +296,8 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         for fund in (a, b):
             self.allocation(fund, "country", "US", day=DAY)
         self.allocation(a, "country", "CH", day=DAY+timedelta(days=1))
-        self.assertEqual(AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "country")[0]["weight_overlap"], 0)
-        result = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id], "country", DAY)[0]
+        self.assertEqual(AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "country")[0]["weight_overlap"], 0)
+        result = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id], "country", DAY)[0]
         self.assertEqual(result["weight_overlap"], 100)
         self.assertEqual(result["as_of_a"], DAY.isoformat())
 
@@ -279,7 +309,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
             self.allocation(fund, "country", "US", us)
             self.allocation(fund, "country", "DE", de)
         self.holding(bond)  # Bonds: unavailable, must sort after every available pair.
-        pairs = AnalyticsService.calculate_allocation_overlap(self.db, [a.id, b.id, c.id, bond.id], "country")
+        pairs = AnalyticsService.calculate_allocation_overlap(self.db, [a.identity_id, b.identity_id, c.identity_id, bond.identity_id], "country")
         self.assertEqual([p["weight_overlap"] for p in pairs], [95, 25, 25, None, None, None])
 
     def test_exposure_and_top_holdings_are_partial_for_mixed_assets(self):
@@ -315,8 +345,8 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         a, good, missing, bond = self.fund(), self.fund(), self.fund(), self.fund("Bonds")
         for fund in (a, good, bond):
             self.holding(fund)
-        result = AnalyticsService.find_similar_etfs(self.db, a.id)
-        self.assertEqual([r["etf_id"] for r in result["similar_etfs"]], [str(good.id)])
+        result = AnalyticsService.find_similar_etfs(self.db, a.identity_id)
+        self.assertEqual([r["etf_id"] for r in result["similar_etfs"]], [str(good.identity_id)])
 
     def test_replacements_same_class_and_missing_candidates_excluded(self):
         a, b, c, missing = self.fund(), self.fund(), self.fund("Aktien"), self.fund()
@@ -326,11 +356,11 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         for fund in (c, real_estate, bond):
             self.holding(fund, MICROSOFT)
         portfolio = self.portfolio(a, b)
-        result = AnalyticsService.suggest_lower_overlap_alternatives(self.db, portfolio, str(a.id))
-        self.assertEqual([r["etf_id"] for r in result["alternatives"]], [str(c.id)])
+        result = AnalyticsService.suggest_lower_overlap_alternatives(self.db, portfolio, str(a.identity_id))
+        self.assertEqual([r["etf_id"] for r in result["alternatives"]], [str(c.identity_id)])
         pair = AnalyticsService.suggest_pair_replacements(self.db, portfolio, include_replacements=True)[0]
         self.assertEqual(pair["current_overlap"], 100)
-        self.assertEqual(pair["best_replacement"]["candidate_etf_id"], str(c.id))
+        self.assertEqual(pair["best_replacement"]["candidate_etf_id"], str(c.identity_id))
         self.assertEqual(pair["common_holdings"][0]["isin"], APPLE)
         # Default omits the replacement search entirely (used for automatic re-analysis).
         default_pair = AnalyticsService.suggest_pair_replacements(self.db, portfolio)[0]
@@ -356,7 +386,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         bond = self.fund("Fixed Income")
         self.holding(bond)
         self.prices(bond)
-        risk = AnalyticsService.calculate_risk_metrics(self.db, etf_id=bond.id)[0]
+        risk = AnalyticsService.calculate_risk_metrics(self.db, etf_id=bond.identity_id)[0]
         self.assertIsNotNone(risk["volatility"])
         self.assertIsNone(risk["hhi"])
         self.assertEqual(risk["hhi_status"], "unavailable")
@@ -375,19 +405,19 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.allocation(fund, "country", "US", 60)
         self.allocation(fund, "country", "DE", 40)
         self.allocation(fund, "sector", "Information Technology", 100)
-        risk = AnalyticsService.calculate_risk_metrics(self.db, etf_id=fund.id)[0]
+        risk = AnalyticsService.calculate_risk_metrics(self.db, etf_id=fund.identity_id)[0]
         self.assertIsNone(risk["volatility"])  # no price rows added
         self.assertAlmostEqual(risk["geo_div"], 1 - (0.6 ** 2 + 0.4 ** 2))
         self.assertEqual(risk["geo_div_status"], "available")
         self.assertEqual(risk["sector_div"], 0.0)
-        score = compute_trueetf_scores(self.db, etf_ids=[fund.id])[0]
+        score = compute_trueetf_scores(self.db, etf_ids=[fund.identity_id])[0]
         self.assertIsNone(score["trueetf_score"])  # composite score still needs price history
 
     def test_complete_scores_and_missing_component_not_fallback(self):
         good, bad = self.fund(), self.fund()
         for fund in (good, bad):
             self.prices(fund)
-            fund.fund_size = 1_000_000_000
+            self.db.add(FundSize(etf_id=fund.identity_id, valid_date=DAY, fund_size=1_000_000_000))
             fund.currency = "USD"
             self.allocation(fund, "country", "US")
             self.allocation(fund, "sector", "Technology")
@@ -395,10 +425,10 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.holding(good)
         self.holding(bad, None)
         scores = {r["etf_id"]: r for r in compute_trueetf_scores(self.db)}
-        self.assertEqual(scores[str(good.id)]["status"], "available")
-        self.assertEqual(scores[str(good.id)]["hhi"], 10000)
-        self.assertIsNone(scores[str(bad.id)]["trueetf_score"])
-        self.assertIn("hhi", scores[str(bad.id)]["missing_components"])
+        self.assertEqual(scores[str(good.identity_id)]["status"], "available")
+        self.assertEqual(scores[str(good.identity_id)]["hhi"], 10000)
+        self.assertIsNone(scores[str(bad.identity_id)]["trueetf_score"])
+        self.assertIn("hhi", scores[str(bad.identity_id)]["missing_components"])
         portfolio = compute_portfolio_score(self.db, self.portfolio(good, bad))
         self.assertIsNone(portfolio["portfolio_score"])
         self.assertIsNone(portfolio["pairwise_overlaps"][0]["weight_overlap_pct"])
@@ -406,7 +436,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
 
     def test_portfolio_rejects_unavailable_overlap_even_with_cached_scores(self):
         a, b = self.fund(), self.fund()
-        scores = [{"etf_id": str(f.id), "isin": f.isin, "trueetf_score": 8, "geo_div": .5} for f in (a, b)]
+        scores = [{"etf_id": str(f.identity_id), "isin": f.isin, "trueetf_score": 8, "geo_div": .5} for f in (a, b)]
         with patch("app.services.scoring_service.compute_trueetf_scores", return_value=scores):
             result = compute_portfolio_score(self.db, self.portfolio(a, b))
         self.assertEqual(result["status"], "unavailable")
@@ -425,7 +455,9 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         a, b = self.fund(), self.fund("Bonds")
         self.holding(a)
         for funds in ((a,), (a, b)):
-            with patch.object(routes, "resolve_etf", side_effect=lambda db, id_: db.get(ETF, UUID(id_))), \
+            etfs_by_identity = {fund.identity_id: fund for fund in funds}
+            with patch.object(routes, "resolve_etf",
+                              side_effect=lambda db, id_, valid_date=None: etfs_by_identity[UUID(id_)]), \
                  patch.object(AnalyticsService, "calculate_allocation_overlap", wraps=AnalyticsService.calculate_allocation_overlap) as overlap:
                 result = asyncio.run(routes.calculate_exposure(ExposureRequest(portfolio=self.portfolio(*funds)),
                                      date=DAY, db=self.db, api_key=None))
