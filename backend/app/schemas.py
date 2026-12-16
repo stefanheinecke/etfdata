@@ -60,6 +60,7 @@ class FundSize(Base):
     etf_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), nullable=False, index=True)
     valid_date = Column(Date, nullable=False, default=date.today, server_default=text("CURRENT_DATE"))
     fund_size = Column(BigInteger)
+    currency = Column(String(3), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     etf = relationship("ETFIdentity", back_populates="fund_sizes")

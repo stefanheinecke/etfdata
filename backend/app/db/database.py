@@ -46,6 +46,8 @@ def init_db():
         if not migration_path.exists():
             migration_path = Path(__file__).resolve().parents[2] / "db" / "migrations" / "005_etf_history.sql"
         conn.execute(text(migration_path.read_text(encoding="utf-8")))
+        currency_migration_path = migration_path.with_name("006_fund_size_currency.sql")
+        conn.execute(text(currency_migration_path.read_text(encoding="utf-8")))
         conn.execute(text("""
             DO $$ BEGIN
                 IF EXISTS (

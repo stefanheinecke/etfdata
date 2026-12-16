@@ -749,8 +749,12 @@
             <input class="input" v-model="editMeta.domicile" placeholder="IE" style="text-transform:uppercase" maxlength="2" />
           </div>
           <div>
-            <label class="label">Fund Size (USD)</label>
+            <label class="label">Fund Size</label>
             <input class="input" type="number" step="1000000" v-model.number="editMeta.fund_size" placeholder="e.g. 20000000000" />
+          </div>
+          <div>
+            <label class="label">Fund Size Source Currency</label>
+            <input class="input" v-model="editMeta.fund_size_currency" placeholder="USD" style="text-transform:uppercase" maxlength="3" />
           </div>
           <div>
             <label class="label">Dividend Policy</label>
@@ -1405,6 +1409,7 @@ async function loadEditorData() {
       provider:         editorEtf.value.provider,
       domicile:         editorEtf.value.domicile,
       fund_size:        editorEtf.value.fund_size,
+      fund_size_currency: editorEtf.value.fund_size_currency || editorEtf.value.currency || '',
       dividend_policy:  editorEtf.value.dividend_policy || '',
       benchmark:        editorEtf.value.benchmark || '',
     }

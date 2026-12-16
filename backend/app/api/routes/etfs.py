@@ -33,7 +33,7 @@ async def list_etfs(
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key)
 ):
-    from app.services.etf_history import get_fund_size, latest_etf_query
+    from app.services.etf_history import get_fund_size_snapshot, latest_etf_query
     query = latest_etf_query(db, valid_date)
     if provider:
         query = query.filter(ETF.provider == provider)
@@ -52,14 +52,28 @@ async def list_etfs(
             .group_by(Holding.etf_id).all()
         )
 
-    rates = get_latest_rates_map(db, {e.currency for e in etfs if e.currency})
+    fund_sizes = {
+        e.identity_id: get_fund_size_snapshot(db, e.identity_id, valid_date)
+        for e in etfs
+    }
+    rates = get_latest_rates_map(db, {
+        (e.currency or "").strip().upper()[:3]
+        for e in etfs
+        if e.currency
+    } | {
+        (snapshot.currency or "").strip().upper()[:3]
+        for snapshot in fund_sizes.values()
+        if snapshot and snapshot.currency
+    })
     results = []
     for e in etfs:
         resp = ETFResponse.model_validate(e)
         resp.id = e.identity_id
-        resp.fund_size = get_fund_size(db, e.identity_id, valid_date)
+        snapshot = fund_sizes[e.identity_id]
+        resp.fund_size = snapshot.fund_size if snapshot else None
+        resp.fund_size_currency = (snapshot.currency or e.currency) if snapshot else None
         resp.holdings_count = holdings_counts.get(e.identity_id, 0)
-        rate = rates.get((e.currency or "").strip().upper()[:3])
+        rate = rates.get((resp.fund_size_currency or "").strip().upper()[:3])
         resp.fund_size_usd = round(resp.fund_size * rate) if (resp.fund_size and rate) else None
         results.append(resp)
     return results
@@ -89,12 +103,14 @@ async def get_etf(
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key)
 ):
-    from app.services.etf_history import get_fund_size
+    from app.services.etf_history import get_fund_size_snapshot
     etf = resolve_etf(db, etf_id, valid_date)
     resp = ETFResponse.model_validate(etf)
     resp.id = etf.identity_id
-    resp.fund_size = get_fund_size(db, etf.identity_id, valid_date)
-    rate = get_latest_rate(db, etf.currency)
+    snapshot = get_fund_size_snapshot(db, etf.identity_id, valid_date)
+    resp.fund_size = snapshot.fund_size if snapshot else None
+    resp.fund_size_currency = (snapshot.currency or etf.currency) if snapshot else None
+    rate = get_latest_rate(db, resp.fund_size_currency)
     resp.fund_size_usd = round(resp.fund_size * rate) if (resp.fund_size and rate) else None
     return resp
 
@@ -224,15 +240,32 @@ async def get_etf_flows(
         except Exception:
             pass
 
-    sizes = db.query(FundSize.valid_date, FundSize.fund_size).filter(
+    from app.services.fx_service import get_rate_on_or_before
+
+    sizes = db.query(FundSize.valid_date, FundSize.fund_size, FundSize.currency).filter(
         FundSize.etf_id == etf.identity_id
     ).order_by(FundSize.valid_date).all()
     prices = db.query(Performance.date, Performance.close_price, Performance.nav).filter(
         Performance.etf_id == etf.identity_id
     ).order_by(Performance.date).all()
 
+    normalized_sizes = []
+    target_currency = (etf.currency or "").strip().upper()
+    for row in sizes:
+        source_currency = (row.currency or etf.currency or "").strip().upper()
+        if source_currency and target_currency and source_currency != target_currency:
+            rate = get_rate_on_or_before(
+                db, source_currency, target_currency, row.valid_date
+            )
+            if rate is None:
+                continue
+            normalized_size = row.fund_size * rate if row.fund_size is not None else None
+        else:
+            normalized_size = row.fund_size
+        normalized_sizes.append({"date": row.valid_date, "fund_size": normalized_size})
+
     points = calculate_monthly_flows(
-        [{"date": row.valid_date, "fund_size": row.fund_size} for row in sizes],
+        normalized_sizes,
         [{"date": row.date, "close_price": row.close_price, "nav": row.nav} for row in prices],
         months=months,
     )

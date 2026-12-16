@@ -21,7 +21,7 @@ from app.schemas import ETF, ETFScore
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot, allocation_diversity
 from app.services.fx_service import get_latest_rate
-from app.services.etf_history import get_etf_version, get_fund_size, latest_etf_query
+from app.services.etf_history import get_etf_version, get_fund_size_snapshot, latest_etf_query
 
 # ---------------------------------------------------------------------------
 # Scoring configuration
@@ -78,11 +78,15 @@ def _compute_raw_metrics(db: Session, etf: ETF, valid_date=None) -> Optional[Dic
     # ── Fund size: convert to USD for a currency-neutral comparison ────────
     fund_size_usd = None
     fund_size_log10 = None
-    fund_size = get_fund_size(db, etf.identity_id, valid_date)
-    if fund_size and etf.currency:
-        rate = get_latest_rate(db, etf.currency)
+    fund_size_snapshot = get_fund_size_snapshot(db, etf.identity_id, valid_date)
+    fund_size_currency = (
+        fund_size_snapshot.currency if fund_size_snapshot and fund_size_snapshot.currency
+        else etf.currency
+    )
+    if fund_size_snapshot and fund_size_snapshot.fund_size and fund_size_currency:
+        rate = get_latest_rate(db, fund_size_currency)
         if rate:
-            fund_size_usd = fund_size * rate
+            fund_size_usd = fund_size_snapshot.fund_size * rate
             if fund_size_usd > 0:
                 fund_size_log10 = math.log10(fund_size_usd)
 

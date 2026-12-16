@@ -109,13 +109,19 @@ def create_or_get_etf_version(
     return version, True
 
 
-def get_fund_size(db: Session, identity_id: UUID, valid_date: Optional[date] = None) -> Optional[int]:
-    row = (
+def get_fund_size_snapshot(
+    db: Session, identity_id: UUID, valid_date: Optional[date] = None
+) -> Optional[FundSize]:
+    return (
         db.query(FundSize)
         .filter(FundSize.etf_id == identity_id, FundSize.valid_date <= as_of_date(valid_date))
         .order_by(FundSize.valid_date.desc())
         .first()
     )
+
+
+def get_fund_size(db: Session, identity_id: UUID, valid_date: Optional[date] = None) -> Optional[int]:
+    row = get_fund_size_snapshot(db, identity_id, valid_date)
     return row.fund_size if row else None
 
 
@@ -124,17 +130,30 @@ def upsert_fund_size(
     identity_id: UUID,
     fund_size: Optional[int],
     valid_date: Optional[date] = None,
+    currency: Optional[str] = None,
 ) -> Optional[FundSize]:
     if fund_size is None:
         return None
     effective_date = as_of_date(valid_date)
+    normalized_currency = (currency or "").strip().upper()[:3] or None
+    if normalized_currency is None:
+        metadata = get_etf_version(db, identity_id, effective_date)
+        if metadata and metadata.currency:
+            normalized_currency = metadata.currency.strip().upper()[:3] or None
     row = db.query(FundSize).filter(
         FundSize.etf_id == identity_id,
         FundSize.valid_date == effective_date,
     ).first()
     if row is None:
-        row = FundSize(etf_id=identity_id, valid_date=effective_date, fund_size=fund_size)
+        row = FundSize(
+            etf_id=identity_id,
+            valid_date=effective_date,
+            fund_size=fund_size,
+            currency=normalized_currency,
+        )
         db.add(row)
     else:
         row.fund_size = fund_size
+        if normalized_currency is not None:
+            row.currency = normalized_currency
     return row

@@ -11,7 +11,7 @@ from typing import Optional
 import requests as _req
 from sqlalchemy.orm import Session
 
-from app.schemas import ETF, FXRate
+from app.schemas import ETF, FundSize, FXRate
 
 _FRANKFURTER_BASE = "https://api.frankfurter.dev/v2"
 DISPLAY_CURRENCY = "USD"
@@ -53,7 +53,10 @@ def refresh_all_fx_rates(db: Session, target_currency: str = DISPLAY_CURRENCY) -
     (inverted from Frankfurter's target_currency-based rates) for every distinct ETF currency."""
     currencies = sorted({
         (c or "").strip().upper()[:3]
-        for (c,) in db.query(ETF.currency).filter(ETF.currency.isnot(None)).distinct().all()
+        for (c,) in (
+            db.query(ETF.currency).filter(ETF.currency.isnot(None)).distinct().all()
+            + db.query(FundSize.currency).filter(FundSize.currency.isnot(None)).distinct().all()
+        )
         if c
     })
     if not currencies:
@@ -103,3 +106,39 @@ def get_latest_rates_map(db: Session, source_currencies: set, target_currency: s
     """Batch version of get_latest_rate — one query per currency (small distinct set), avoids N+1 per ETF row."""
     normalized = {(c or "").strip().upper()[:3] for c in source_currencies if c}
     return {cur: get_latest_rate(db, cur, target_currency) for cur in normalized}
+
+
+def get_rate_on_or_before(
+    db: Session,
+    source_currency: Optional[str],
+    target_currency: Optional[str],
+    as_of: date,
+) -> Optional[float]:
+    """Return a stored cross-rate using the latest USD rates no later than as_of."""
+    if not source_currency or not target_currency:
+        return None
+    source = source_currency.strip().upper()[:3]
+    target = target_currency.strip().upper()[:3]
+    if source == target:
+        return 1.0
+
+    def to_usd(currency: str) -> Optional[float]:
+        if currency == DISPLAY_CURRENCY:
+            return 1.0
+        row = (
+            db.query(FXRate)
+            .filter(
+                FXRate.source_currency == currency,
+                FXRate.target_currency == DISPLAY_CURRENCY,
+                FXRate.date <= as_of,
+            )
+            .order_by(FXRate.date.desc())
+            .first()
+        )
+        return float(row.rate) if row else None
+
+    source_to_usd = to_usd(source)
+    target_to_usd = to_usd(target)
+    if source_to_usd is None or target_to_usd is None or target_to_usd == 0:
+        return None
+    return source_to_usd / target_to_usd

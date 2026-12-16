@@ -34,6 +34,7 @@ class ETFUpdateBody(BaseModel):
     provider: Optional[str] = None
     domicile: Optional[str] = None
     fund_size: Optional[int] = None
+    fund_size_currency: Optional[str] = None
     valid_date: Optional[date_type] = None
     dividend_policy: Optional[str] = None
     replication_method: Optional[str] = None
@@ -721,13 +722,13 @@ def update_etf_metadata(
 ):
     """Update ETF metadata fields. Only provided fields are changed."""
     from decimal import Decimal
-    from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
+    from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size_snapshot, upsert_fund_size
     current = get_etf(db, str(etf_id))
     if not current:
         raise HTTPException(status_code=404, detail="ETF not found")
     valid_date = body.valid_date or date_type.today()
     etf, _ = create_or_get_etf_version(db, current.isin, valid_date)
-    for field, value in body.dict(exclude_none=True, exclude={"valid_date", "fund_size"}).items():
+    for field, value in body.dict(exclude_none=True, exclude={"valid_date", "fund_size", "fund_size_currency"}).items():
         if field == "ter" and value is not None:
             setattr(etf, field, Decimal(str(value)))
         elif field == "isin" and value:
@@ -738,14 +739,16 @@ def update_etf_metadata(
             setattr(etf, field, value.strip().upper()[:3])
         else:
             setattr(etf, field, value or None)
-    upsert_fund_size(db, etf.identity_id, body.fund_size, valid_date)
+    upsert_fund_size(db, etf.identity_id, body.fund_size, valid_date, body.fund_size_currency)
+    fund_size = get_fund_size_snapshot(db, etf.identity_id, valid_date)
     db.commit()
     db.refresh(etf)
     return {
         "id": str(etf.identity_id), "valid_date": etf.valid_date.isoformat(), "name": etf.name,
         "isin": etf.isin, "ter": float(etf.ter) if etf.ter else None,
         "currency": etf.currency, "provider": etf.provider,
-        "domicile": etf.domicile, "fund_size": get_fund_size(db, etf.identity_id, valid_date),
+        "domicile": etf.domicile, "fund_size": fund_size.fund_size if fund_size else None,
+        "fund_size_currency": (fund_size.currency or etf.currency) if fund_size else None,
         "benchmark": etf.benchmark, "dividend_policy": etf.dividend_policy,
         "replication_method": etf.replication_method,
     }
@@ -970,7 +973,13 @@ async def import_etf_data(
         })
         if not created:
             raise HTTPException(status_code=409, detail=f"ETF {isin} already has a metadata version for {valid_date}")
-        upsert_fund_size(db, etf.identity_id, request.metadata.get('fund_size'), valid_date)
+        upsert_fund_size(
+            db,
+            etf.identity_id,
+            request.metadata.get('fund_size'),
+            valid_date,
+            request.metadata.get('fund_size_currency'),
+        )
         db.flush()
 
         # Add holdings to the selected ETF identity

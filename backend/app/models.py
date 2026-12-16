@@ -37,6 +37,7 @@ class ETFResponse(ETFBase):
         return equity_analytics_supported(self.asset_class)
 
     fund_size_usd: Optional[float] = None
+    fund_size_currency: Optional[str] = None
     num_constituents: Optional[int] = None
     holdings_count: Optional[int] = None
     created_at: datetime

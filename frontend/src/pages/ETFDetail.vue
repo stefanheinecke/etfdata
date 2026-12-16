@@ -157,7 +157,7 @@
               </div>
             </div>
             <div class="chart-box"><canvas ref="flowCanvas"></canvas></div>
-            <p class="flow-note">Estimated net flow between dated fund-size observations: fund-size growth less ETF price return over the same period.</p>
+            <p class="flow-note">Estimated net flow: fund-size growth less ETF price return. AUM snapshots are converted to {{ etf?.currency || 'ETF currency' }} using FX rates dated on or before each snapshot; snapshots without a comparable rate are excluded.</p>
           </div>
           <div v-else class="empty-state"><p>Not enough dated fund-size and price history to estimate monthly flows.</p></div>
         </div>
@@ -251,7 +251,7 @@ const headerKpis = computed(() => {
     { label: 'TER', value: e.ter != null ? e.ter + '%' : '—' },
     { label: 'Domicile', value: e.domicile || '—' },
     { label: 'Currency', value: e.currency || '—' },
-    { label: fundSizeLabel(e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
+    { label: fundSizeLabel(e.fund_size_currency || e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
   ]
 })
 
@@ -271,7 +271,7 @@ const strategyRows = computed(() => {
   const e = etf.value; if (!e) return []
   return [
     { label: 'Benchmark / Index', value: e.benchmark || '—' },
-    { label: fundSizeLabel(e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
+    { label: fundSizeLabel(e.fund_size_currency || e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
   ]
 })
 
@@ -505,7 +505,7 @@ function fmtSize(n) {
   return n.toLocaleString()
 }
 function fundSizeLabel(currency) {
-  return `Fund size in ETF currency${currency ? ` (${currency})` : ''}`
+  return `Fund size in source currency${currency ? ` (${currency})` : ''}`
 }
 
 async function switchTab(tab) {

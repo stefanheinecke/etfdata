@@ -16,7 +16,7 @@ from app.schemas import ETF, ETFExplanation
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot
 from app.services.scoring_service import compute_trueetf_scores
-from app.services.etf_history import get_fund_size
+from app.services.etf_history import get_fund_size_snapshot
 
 OPENAI_MODEL = os.getenv("OPENAI_EXPLAIN_MODEL", "gpt-4o-mini")
 
@@ -59,7 +59,7 @@ def _top_buckets(snapshot: Dict, limit: int = 10) -> str:
 def build_etf_context(db: Session, etf: ETF) -> str:
     """Assemble a compact, structured plain-text summary of everything known
     about this ETF in the DB, to be used as grounding context for the LLM."""
-    fund_size = get_fund_size(db, etf.identity_id)
+    fund_size = get_fund_size_snapshot(db, etf.identity_id)
     lines = [
         f"ETF name: {etf.name}",
         f"ISIN: {etf.isin}",
@@ -71,7 +71,8 @@ def build_etf_context(db: Session, etf: ETF) -> str:
         f"Replication method: {etf.replication_method or 'unavailable'}",
         f"Benchmark/index tracked: {etf.benchmark or 'unavailable'}",
         f"TER (total expense ratio): {f'{etf.ter}%' if etf.ter is not None else 'unavailable'}",
-        f"Fund size (own currency): {fund_size if fund_size is not None else 'unavailable'}",
+        f"Fund size (source currency): "
+        f"{fund_size.fund_size} {fund_size.currency or etf.currency or ''}" if fund_size else "Fund size: unavailable",
     ]
 
     if equity_analytics_supported(etf.asset_class):

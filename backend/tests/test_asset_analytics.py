@@ -16,11 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from app.schemas import ETF, ETFIdentity, FundSize, Holding, Allocation, Performance, ETFScore
+from app.schemas import ETF, ETFIdentity, FundSize, FXRate, Holding, Allocation, Performance, ETFScore
 from app.models import ETFResponse, ExposureRequest
 from app.services.asset_classes import normalize_asset_class, normalize_isin, normalize_bucket
 from app.services.analytics_service import AnalyticsService, _allocation_snapshot, _holdings_snapshot
-from app.services.scoring_service import compute_trueetf_scores, compute_portfolio_score
+from app.services.scoring_service import _compute_raw_metrics, compute_trueetf_scores, compute_portfolio_score
 from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
 from app.services.performance_calculator import calculate_monthly_flows
 from app.load_script import load_fund_size_snapshots
@@ -159,7 +159,7 @@ class ISharesFundSizeTests(unittest.TestCase):
 class AnalyticsDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
-        for model in (ETFIdentity, ETF, FundSize, Holding, Allocation, Performance, ETFScore):
+        for model in (ETFIdentity, ETF, FundSize, FXRate, Holding, Allocation, Performance, ETFScore):
             model.__table__.create(self.engine)
         self.db = Session(self.engine)
         self.addCleanup(self.engine.dispose)
@@ -203,7 +203,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
     def test_load_script_imports_ishares_net_assets_idempotently(self):
         first_fund = self.fund()
         first_fund.provider = "iShares"
-        first_fund.currency = "USD"
+        first_fund.currency = "GBP"
         second_fund = self.fund()
         second_fund.provider = "Vanguard"
         second_fund.currency = "USD"
@@ -226,6 +226,16 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].etf_id, first_fund.identity_id)
         self.assertEqual(rows[0].fund_size, 3_010_819_985)
+        self.assertEqual(rows[0].currency, "USD")
+
+    def test_scoring_converts_fund_size_using_snapshot_currency(self):
+        fund = self.fund()
+        fund.currency = "GBP"
+        upsert_fund_size(self.db, fund.identity_id, 3_010_819_985, DAY, currency="USD")
+        with patch("app.services.scoring_service.get_latest_rate", return_value=1.0) as get_rate:
+            metrics = _compute_raw_metrics(self.db, fund, DAY)
+        get_rate.assert_called_once_with(self.db, "USD")
+        self.assertEqual(metrics["fund_size_usd"], 3_010_819_985)
 
     def test_flows_endpoint_returns_identity_scoped_points(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
@@ -252,6 +262,32 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(result["points"][0]["date"], "2026-12-16")
         self.assertEqual(result["points"][0]["flow_pct"], 2.0)
         self.assertEqual(result["points"][0]["direction"], "inflow")
+
+    def test_flows_endpoint_converts_aum_snapshots_to_etf_currency(self):
+        with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
+            routes = importlib.import_module("app.api.routes.etfs")
+        fund = self.fund()
+        fund.currency = "GBP"
+        prior_date = date(2026, 10, 1)
+        current_date = date(2026, 12, 16)
+        self.db.add_all([
+            FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100, currency="USD"),
+            FundSize(etf_id=fund.identity_id, valid_date=current_date, fund_size=120, currency="GBP"),
+            FXRate(date=prior_date, source_currency="GBP", target_currency="USD", rate=0.8),
+            Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
+            Performance(etf_id=fund.identity_id, date=current_date, close_price=100),
+        ])
+        self.db.flush()
+
+        with patch.object(routes, "resolve_etf", return_value=fund):
+            result = asyncio.run(routes.get_etf_flows(
+                str(fund.identity_id), months=12, db=self.db, api_key=None,
+            ))
+
+        self.assertEqual(result["currency"], "GBP")
+        self.assertEqual(len(result["points"]), 1)
+        self.assertEqual(result["points"][0]["aum_growth_pct"], -4.0)
+        self.assertEqual(result["points"][0]["flow_pct"], -4.0)
 
     def test_flows_endpoint_refreshes_stale_ishares_prices(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):

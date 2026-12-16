@@ -64,11 +64,6 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progre
                 raise ValueError("source returned an invalid fund size")
             if not source_currency:
                 raise ValueError("source returned no currency")
-            etf_currency = (etf.currency or "").strip().upper()
-            if etf_currency and etf_currency != source_currency:
-                raise ValueError(
-                    f"source currency {source_currency} does not match ETF currency {etf_currency}"
-                )
         except Exception as exc:
             errors.append(f"{etf.isin}: {exc}")
             if progress:
@@ -79,7 +74,7 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progre
             etf_id=etf.identity_id,
             valid_date=source_date,
         ).first() is not None
-        upsert_fund_size(db, etf.identity_id, fund_size, source_date)
+        upsert_fund_size(db, etf.identity_id, fund_size, source_date, source_currency)
         if exists:
             updated += 1
         else:
