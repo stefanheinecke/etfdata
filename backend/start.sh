@@ -1,6 +1,11 @@
 #!/bin/bash
 set -e
 
+if [ "${RUN_FUND_SIZE_CRON:-false}" = "true" ]; then
+	echo "Starting iShares fund-size cron import..."
+	exec python -u -m app.load_script
+fi
+
 echo "🚀 Starting ETF Analytics API Backend..."
 
 # Initialize database

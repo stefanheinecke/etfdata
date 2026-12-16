@@ -34,7 +34,7 @@ def fetch_ishares_fund_size(isin: str) -> dict:
     raise RuntimeError("astra/smi_reconstruction.py was not found")
 
 
-def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None) -> dict:
+def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progress=None) -> dict:
     """Fetch and upsert iShares fund-level Net Assets for current iShares ETFs.
 
     The saved valid_date is the date reported by iShares, not the import date.
@@ -46,11 +46,15 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None) -> dic
     etfs = latest_etf_query(db, as_of).filter(
         ETF.provider.ilike("%ishares%")
     ).order_by(ETF.isin).all()
+    if progress:
+        progress(f"Found {len(etfs)} current iShares ETFs to process.")
     created = 0
     updated = 0
     errors = []
 
-    for etf in etfs:
+    for index, etf in enumerate(etfs, start=1):
+        if progress:
+            progress(f"[{index}/{len(etfs)}] Fetching fund size for {etf.isin}.")
         try:
             source = fetcher(etf.isin)
             source_date = date.fromisoformat(source["as_of"])
@@ -67,6 +71,8 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None) -> dic
                 )
         except Exception as exc:
             errors.append(f"{etf.isin}: {exc}")
+            if progress:
+                progress(f"[{index}/{len(etfs)}] Failed {etf.isin}: {exc}")
             continue
 
         exists = db.query(FundSize.id).filter_by(
@@ -78,6 +84,8 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None) -> dic
             updated += 1
         else:
             created += 1
+        if progress:
+            progress(f"[{index}/{len(etfs)}] Saved {etf.isin} AUM for {source_date} ({source_currency}).")
 
     db.flush()
     return {
@@ -93,15 +101,20 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None) -> dic
 def main() -> int:
     from app.db.database import SessionLocal
 
+    as_of = datetime.now(timezone.utc).date()
+    print(json.dumps({"status": "starting", "as_of": as_of.isoformat()}), flush=True)
     try:
-        as_of = datetime.now(timezone.utc).date()
         with SessionLocal.begin() as db:
-            result = load_fund_size_snapshots(db, as_of)
+            result = load_fund_size_snapshots(
+                db,
+                as_of,
+                progress=lambda message: print(message, flush=True),
+            )
     except Exception as exc:
-        print(json.dumps({"status": "error", "message": str(exc)}))
+        print(json.dumps({"status": "error", "message": str(exc)}), flush=True)
         return 1
 
-    print(json.dumps({"status": "ok", **result}))
+    print(json.dumps({"status": "ok", **result}), flush=True)
     return 1 if result["errors"] else 0
 
 
