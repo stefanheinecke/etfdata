@@ -19,6 +19,7 @@ from app.services.asset_classes import normalize_asset_class, normalize_isin, no
 from app.services.analytics_service import AnalyticsService, _allocation_snapshot, _holdings_snapshot
 from app.services.scoring_service import compute_trueetf_scores, compute_portfolio_score
 from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
+from app.services.performance_calculator import calculate_monthly_flows
 
 DAY = date(2026, 9, 8)
 APPLE, MICROSOFT, NVIDIA = "US0378331005", "US5949181045", "US67066G1040"
@@ -57,6 +58,60 @@ class AssetResponseTests(unittest.TestCase):
         self.assertEqual(normalize_bucket("UK", "country"), "GB")
         self.assertEqual(normalize_bucket("Switzerland", "country"), "CH")
         self.assertEqual(normalize_bucket("healthcare", "sector"), "Health Care")
+
+
+class CapitalFlowCalculatorTests(unittest.TestCase):
+    def test_monthly_flow_subtracts_price_return_and_marks_outflow(self):
+        sizes = [
+            {"date": date(2026, 1, 1), "fund_size": 100},
+            {"date": date(2026, 2, 1), "fund_size": 103},
+            {"date": date(2026, 3, 1), "fund_size": 102},
+        ]
+        prices = [
+            {"date": date(2026, 1, 1), "close_price": 100},
+            {"date": date(2026, 2, 1), "close_price": 101},
+            {"date": date(2026, 3, 1), "close_price": 104},
+        ]
+
+        points = calculate_monthly_flows(sizes, prices, months=12, as_of=date(2026, 3, 1))
+
+        self.assertEqual(points[0]["flow_pct"], 2.0)
+        self.assertEqual(points[0]["direction"], "inflow")
+        self.assertEqual(points[1]["direction"], "outflow")
+        self.assertLess(points[1]["flow_pct"], 0)
+
+    def test_skips_snapshots_without_recent_month_ago_aum(self):
+        sizes = [
+            {"date": date(2025, 12, 1), "fund_size": 100},
+            {"date": date(2026, 2, 1), "fund_size": 103},
+        ]
+        prices = [
+            {"date": date(2025, 12, 1), "close_price": 100},
+            {"date": date(2026, 2, 1), "close_price": 101},
+        ]
+
+        self.assertEqual(
+            calculate_monthly_flows(sizes, prices, months=12, as_of=date(2026, 2, 1)),
+            [],
+        )
+
+    def test_uses_latest_aum_snapshot_per_month(self):
+        sizes = [
+            {"date": date(2025, 12, 31), "fund_size": 100},
+            {"date": date(2026, 1, 1), "fund_size": 101},
+            {"date": date(2026, 1, 20), "fund_size": 102},
+            {"date": date(2026, 2, 1), "fund_size": 104},
+        ]
+        prices = [
+            {"date": date(2025, 12, 31), "close_price": 100},
+            {"date": date(2026, 1, 1), "close_price": 100},
+            {"date": date(2026, 1, 20), "close_price": 101},
+            {"date": date(2026, 2, 1), "close_price": 102},
+        ]
+
+        points = calculate_monthly_flows(sizes, prices, months=12, as_of=date(2026, 2, 1))
+
+        self.assertEqual([point["date"] for point in points], ["2026-01-20", "2026-02-01"])
 
 
 class AnalyticsDatabaseTests(unittest.TestCase):
@@ -102,6 +157,28 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(get_fund_size(self.db, identity.id, prior_date), 100)
         self.assertEqual(get_fund_size(self.db, identity.id, DAY - timedelta(days=1)), 100)
         self.assertEqual(get_fund_size(self.db, identity.id, DAY), 200)
+
+    def test_flows_endpoint_returns_identity_scoped_points(self):
+        with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
+            routes = importlib.import_module("app.api.routes.etfs")
+        fund = self.fund()
+        today = date.today()
+        prior_date = today - timedelta(days=30)
+        self.db.add_all([
+            FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100),
+            FundSize(etf_id=fund.identity_id, valid_date=today, fund_size=103),
+            Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
+            Performance(etf_id=fund.identity_id, date=today, close_price=101),
+        ])
+        self.db.flush()
+
+        result = asyncio.run(routes.get_etf_flows(
+            str(fund.identity_id), months=12, db=self.db, api_key=None,
+        ))
+
+        self.assertEqual(result["etf_id"], str(fund.identity_id))
+        self.assertEqual(result["points"][0]["flow_pct"], 2.0)
+        self.assertEqual(result["points"][0]["direction"], "inflow")
 
     def holding(self, fund, isin=APPLE, weight=100, name="Apple", day=DAY, country="US", sector="Technology"):
         self.db.add(Holding(id=uuid4(), etf_id=fund.identity_id, date=day, instrument_isin=isin,

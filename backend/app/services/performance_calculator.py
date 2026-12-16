@@ -11,9 +11,97 @@ Metrics calculated:
 - Maximum drawdown
 """
 
-from datetime import datetime, timedelta
+import calendar
+from bisect import bisect_right
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import math
+
+
+def _months_before(value: date, months: int) -> date:
+    month_index = value.year * 12 + value.month - 1 - months
+    year, month = divmod(month_index, 12)
+    month += 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def calculate_monthly_flows(
+    fund_sizes: list[dict],
+    prices: list[dict],
+    months: int = 36,
+    as_of: date | None = None,
+) -> list[dict]:
+    """Estimate monthly net flows as AUM growth less price return, in percent."""
+    today = as_of or date.today()
+    cutoff = _months_before(today, months)
+
+    sizes = sorted(
+        (row["date"], float(row["fund_size"]))
+        for row in fund_sizes
+        if row.get("fund_size") is not None and float(row["fund_size"]) > 0
+    )
+    size_dates = [row[0] for row in sizes]
+    monthly_sizes = {}
+    for row in sizes:
+        if cutoff <= row[0] <= today:
+            monthly_sizes[(row[0].year, row[0].month)] = row
+
+    valid_prices = []
+    for row in prices:
+        raw_price = row.get("close_price")
+        if raw_price is None:
+            raw_price = row.get("nav")
+        try:
+            price = float(raw_price)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(price) and price > 0:
+            valid_prices.append((row["date"], price))
+    valid_prices.sort(key=lambda row: row[0])
+    price_dates = [row[0] for row in valid_prices]
+
+    def price_on_or_before(target: date):
+        index = bisect_right(price_dates, target) - 1
+        if index < 0 or (target - price_dates[index]).days > 7:
+            return None
+        return valid_prices[index][1]
+
+    observations = []
+    for current_date, current_size in monthly_sizes.values():
+        prior_target = _months_before(current_date, 1)
+        insertion_index = bisect_right(size_dates, prior_target)
+        prior_candidates = [
+            index for index in (insertion_index - 1, insertion_index)
+            if 0 <= index < len(sizes) and sizes[index][0] < current_date
+        ]
+        if not prior_candidates:
+            continue
+        prior_index = min(
+            prior_candidates,
+            key=lambda index: abs((sizes[index][0] - prior_target).days),
+        )
+        prior_date, prior_size = sizes[prior_index]
+        if abs((prior_target - prior_date).days) > 14:
+            continue
+
+        prior_price = price_on_or_before(prior_date)
+        current_price = price_on_or_before(current_date)
+        if prior_price is None or current_price is None:
+            continue
+
+        aum_growth = (current_size / prior_size - 1) * 100
+        price_return = (current_price / prior_price - 1) * 100
+        net_flow = aum_growth - price_return
+        observations.append({
+            "date": current_date.isoformat(),
+            "flow_pct": round(net_flow, 2),
+            "aum_growth_pct": round(aum_growth, 2),
+            "price_return_pct": round(price_return, 2),
+            "direction": "outflow" if net_flow < 0 else "inflow",
+        })
+
+    return observations
 
 
 def calculate_metrics(prices: list[dict], risk_free_rate: float = 0.025) -> dict:

@@ -1,6 +1,6 @@
 from datetime import date as date_type
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -199,6 +199,32 @@ async def get_etf_performance(
         query = query.filter(Performance.date <= to_date)
     rows = query.order_by(Performance.date.desc()).all()
     return [{"date": str(r.date), "close_price": r.close_price, "nav": r.nav, "currency": r.currency, "dividend": r.dividend} for r in rows]
+
+
+@router.get("/{etf_id}/flows")
+async def get_etf_flows(
+    etf_id: str,
+    months: int = Query(36, ge=1, le=120),
+    db: Session = Depends(get_db),
+    api_key: APIKey = Depends(verify_api_key),
+):
+    from app.schemas import FundSize, Performance
+    from app.services.performance_calculator import calculate_monthly_flows
+
+    etf = resolve_etf(db, etf_id)
+    sizes = db.query(FundSize.valid_date, FundSize.fund_size).filter(
+        FundSize.etf_id == etf.identity_id
+    ).order_by(FundSize.valid_date).all()
+    prices = db.query(Performance.date, Performance.close_price, Performance.nav).filter(
+        Performance.etf_id == etf.identity_id
+    ).order_by(Performance.date).all()
+
+    points = calculate_monthly_flows(
+        [{"date": row.valid_date, "fund_size": row.fund_size} for row in sizes],
+        [{"date": row.date, "close_price": row.close_price, "nav": row.nav} for row in prices],
+        months=months,
+    )
+    return {"etf_id": str(etf.identity_id), "currency": etf.currency, "points": points}
 
 
 @router.get("/{etf_id}/explain")

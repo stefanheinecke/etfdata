@@ -140,6 +140,28 @@
           <div v-else class="empty-state"><p>No performance data. Re-import the ETF to fetch price history.</p></div>
         </div>
 
+        <!-- ── Inflow / Outflow ─────────────────────────── -->
+        <div v-if="activeTab === 'Inflow/Outflow'">
+          <div v-if="detailLoading" class="loading"><div class="spinner"></div> Loading…</div>
+          <div v-else-if="flowData.length">
+            <div class="perf-toolbar">
+              <div class="perf-kpis">
+                <div class="pkpi" v-for="s in flowSummary" :key="s.label">
+                  <span class="pkpi-label">{{ s.label }}</span>
+                  <span class="pkpi-value" :style="{color: s.color}">{{ s.value }}</span>
+                </div>
+              </div>
+              <div class="flow-legend">
+                <span><i class="flow-swatch inflow"></i>Inflow</span>
+                <span><i class="flow-swatch outflow"></i>Outflow</span>
+              </div>
+            </div>
+            <div class="chart-box"><canvas ref="flowCanvas"></canvas></div>
+            <p class="flow-note">Estimated monthly net flow: fund-size growth less ETF price return.</p>
+          </div>
+          <div v-else class="empty-state"><p>Not enough dated fund-size and price history to estimate monthly flows.</p></div>
+        </div>
+
         <!-- ── Risk ─────────────────────────────────────── -->
         <div v-if="activeTab === 'Risk'">
           <div v-if="detailLoading" class="loading"><div class="spinner"></div> Loading…</div>
@@ -188,7 +210,7 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, watch, nextTick } from 'vue'
+import { ref, computed, inject, watch, nextTick, onBeforeUnmount } from 'vue'
 import { Chart } from 'chart.js/auto'
 import { etfService } from '../services/api.js'
 
@@ -196,19 +218,23 @@ const etf = inject('selectedETF')
 const navigateTo = inject('navigateTo')
 function goBack() { navigateTo('etfs') }
 
-const tabs = ['Overview', 'Holdings', 'Allocations', 'Performance', 'Risk', 'AI Insight']
+const tabs = ['Overview', 'Holdings', 'Allocations', 'Performance', 'Inflow/Outflow', 'Risk', 'AI Insight']
 const activeTab = ref('Overview')
 const detailLoading = ref(false)
 const holdings = ref([])
 const allocations = ref([])
 const performance = ref([])
+const flowData = ref([])
+const flowsLoaded = ref(false)
 const etfRisk = ref(null)
 const explanation = ref(null)
 const explanationLoading = ref(false)
 const explanationError = ref('')
 const expandedGroups = ref(new Set())
 const chartCanvas = ref(null)
+const flowCanvas = ref(null)
 let chartInstance = null
+let flowChartInstance = null
 const activePeriod = ref('1M')
 const periods = [
   { label: '1M', days: 30 },
@@ -225,8 +251,7 @@ const headerKpis = computed(() => {
     { label: 'TER', value: e.ter != null ? e.ter + '%' : '—' },
     { label: 'Domicile', value: e.domicile || '—' },
     { label: 'Currency', value: e.currency || '—' },
-    { label: 'Fund size in ETF currency', value: e.fund_size ? fmtSize(e.fund_size) : '—' },
-    { label: 'Fund size in USD', value: e.fund_size_usd ? fmtSize(e.fund_size_usd) : '—' },
+    { label: fundSizeLabel(e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
   ]
 })
 
@@ -246,8 +271,7 @@ const strategyRows = computed(() => {
   const e = etf.value; if (!e) return []
   return [
     { label: 'Benchmark / Index', value: e.benchmark || '—' },
-    { label: 'Fund size in ETF currency', value: e.fund_size ? fmtSize(e.fund_size) : '—' },
-    { label: 'Fund size in USD', value: e.fund_size_usd ? fmtSize(e.fund_size_usd) : '—' },
+    { label: fundSizeLabel(e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
   ]
 })
 
@@ -317,6 +341,18 @@ const perfStats = computed(() => {
   ]
 })
 
+const flowSummary = computed(() => {
+  const point = flowData.value.at(-1)
+  if (!point) return []
+  const fmt = value => `${value > 0 ? '+' : ''}${Number(value).toFixed(2)}%`
+  return [
+    { label: `Latest ${point.direction}`, value: fmt(point.flow_pct), color: point.flow_pct < 0 ? '#dc2626' : '#16a34a' },
+    { label: 'Fund-size change', value: fmt(point.aum_growth_pct), color: 'var(--text)' },
+    { label: 'Price return', value: fmt(point.price_return_pct), color: 'var(--text)' },
+    { label: 'As of', value: point.date, color: 'var(--text)' },
+  ]
+})
+
 function setPeriod(label) { activePeriod.value = label; renderChart() }
 
 async function renderChart() {
@@ -375,6 +411,67 @@ async function renderChart() {
   })
 }
 
+async function renderFlowChart() {
+  await nextTick()
+  if (!flowCanvas.value || !flowData.value.length) return
+  if (flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
+  const points = flowData.value
+  const labels = points.map(point => new Date(point.date).toLocaleDateString('en-GB', {
+    month: 'short', year: '2-digit',
+  }))
+  flowChartInstance = new Chart(flowCanvas.value, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Estimated net flow',
+        data: points.map(point => point.flow_pct),
+        backgroundColor: points.map(point => point.flow_pct < 0 ? '#dc2626' : '#16a34a'),
+        borderColor: points.map(point => point.flow_pct < 0 ? '#b91c1c' : '#15803d'),
+        borderWidth: 1,
+        borderRadius: 2,
+        maxBarThickness: 30,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: 'rgba(15,23,42,0.93)',
+          titleColor: '#94a3b8', bodyColor: '#f1f5f9',
+          borderColor: 'rgba(255,255,255,0.08)', borderWidth: 1, padding: 10,
+          callbacks: {
+            label: context => {
+              const point = points[context.dataIndex]
+              const label = point.direction === 'outflow' ? 'Outflow' : 'Inflow'
+              return ` ${label}: ${point.flow_pct > 0 ? '+' : ''}${point.flow_pct.toFixed(2)}%`
+            },
+            afterLabel: context => {
+              const point = points[context.dataIndex]
+              return [`Fund size: ${point.aum_growth_pct > 0 ? '+' : ''}${point.aum_growth_pct.toFixed(2)}%`,
+                `Price: ${point.price_return_pct > 0 ? '+' : ''}${point.price_return_pct.toFixed(2)}%`]
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          ticks: { maxTicksLimit: 12, font: { size: 10 }, color: '#94a3b8' },
+          grid: { display: false },
+          border: { color: 'rgba(148,163,184,0.2)' },
+        },
+        y: {
+          ticks: { font: { size: 10 }, color: '#94a3b8', callback: value => `${value}%` },
+          grid: { color: context => context.tick.value === 0 ? 'rgba(100,116,139,0.55)' : 'rgba(148,163,184,0.1)' },
+          border: { color: 'rgba(148,163,184,0.2)' },
+        },
+      },
+    },
+  })
+}
+
 // ── Risk ───────────────────────────────────────────────────────────────────
 const riskStats = computed(() => {
   const r = etfRisk.value; if (!r) return []
@@ -400,13 +497,20 @@ function fmtSize(n) {
   if (n >= 1e6) return (n / 1e6).toFixed(0) + 'M'
   return n.toLocaleString()
 }
+function fundSizeLabel(currency) {
+  return `Fund size in ETF currency${currency ? ` (${currency})` : ''}`
+}
 
 async function switchTab(tab) {
+  if (tab !== 'Performance' && chartInstance) { chartInstance.destroy(); chartInstance = null }
+  if (tab !== 'Inflow/Outflow' && flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
   activeTab.value = tab
   if (tab === 'Holdings' && !holdings.value.length) await loadTab('Holdings')
   else if (tab === 'Allocations' && !allocations.value.length) await loadTab('Allocations')
   else if (tab === 'Performance' && !performance.value.length) await loadTab('Performance')
   else if (tab === 'Performance' && performance.value.length) renderChart()
+  else if (tab === 'Inflow/Outflow' && !flowsLoaded.value) await loadTab(tab)
+  else if (tab === 'Inflow/Outflow' && flowData.value.length) renderFlowChart()
   else if (tab === 'Risk' && !etfRisk.value) await loadTab('Risk')
   else if (tab === 'AI Insight' && !explanation.value) await loadExplanation()
 }
@@ -425,12 +529,17 @@ async function loadTab(tab) {
       const r = await etfService.getPerformance(etf.value.id)
       // API returns newest-first; chart/stats below assume oldest-first (left-to-right).
       performance.value = r.data.slice().sort((a, b) => a.date.localeCompare(b.date))
+    } else if (tab === 'Inflow/Outflow') {
+      const r = await etfService.getFlows(etf.value.id)
+      flowData.value = r.data.points || []
+      flowsLoaded.value = true
     } else if (tab === 'Risk') {
       const r = await etfService.getETFRiskMetrics(etf.value.id)
       etfRisk.value = r.data
     }
   } catch (e) { console.error(e) } finally { detailLoading.value = false }
   if (tab === 'Performance') await renderChart()
+  if (tab === 'Inflow/Outflow') await renderFlowChart()
 }
 
 async function loadExplanation() {
@@ -450,10 +559,16 @@ async function loadExplanation() {
 watch(() => etf.value?.id, () => {
   activeTab.value = 'Overview'
   holdings.value = []; allocations.value = []
-  performance.value = []; etfRisk.value = null
+  performance.value = []; flowData.value = []; flowsLoaded.value = false; etfRisk.value = null
   expandedGroups.value = new Set(); activePeriod.value = '1M'
   if (chartInstance) { chartInstance.destroy(); chartInstance = null }
+  if (flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
 }, { immediate: false })
+
+onBeforeUnmount(() => {
+  if (chartInstance) chartInstance.destroy()
+  if (flowChartInstance) flowChartInstance.destroy()
+})
 </script>
 
 <style scoped>
@@ -570,6 +685,12 @@ watch(() => etf.value?.id, () => {
 .period-btn:hover { color: var(--text); }
 .period-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .chart-box { height: 280px; position: relative; }
+.flow-legend { display: flex; align-items: center; gap: 1rem; color: var(--text-muted); font-size: .75rem; }
+.flow-legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.flow-swatch { display: inline-block; width: .62rem; height: .62rem; border-radius: 2px; }
+.flow-swatch.inflow { background: #16a34a; }
+.flow-swatch.outflow { background: #dc2626; }
+.flow-note { margin-top: .75rem; color: var(--text-muted); font-size: .72rem; line-height: 1.5; }
 
 /* Risk */
 .risk-grid {
@@ -601,6 +722,7 @@ watch(() => etf.value?.id, () => {
   .chart-box { height: 220px; }
   .perf-toolbar { flex-direction: column; align-items: flex-start; gap: .5rem; }
   .perf-kpis { gap: 1rem; }
+  .flow-legend { gap: .75rem; }
   .pkpi-label { font-size: .65rem; }
   .pkpi-value { font-size: .85rem; }
   .risk-grid { grid-template-columns: repeat(2, 1fr); }
