@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS fund_sizes (
     CONSTRAINT idx_fund_sizes_etf_date UNIQUE (etf_id, valid_date)
 );
 
+ALTER TABLE fund_sizes ALTER COLUMN id SET DEFAULT gen_random_uuid();
+
 DO $$
 BEGIN
     IF EXISTS (
@@ -82,8 +84,8 @@ BEGIN
         WHERE table_name = 'etfs' AND column_name = 'fund_size'
     ) THEN
         EXECUTE $sql$
-            INSERT INTO fund_sizes (etf_id, valid_date, fund_size)
-            SELECT identity_id, valid_date, fund_size::BIGINT
+            INSERT INTO fund_sizes (id, etf_id, valid_date, fund_size)
+            SELECT gen_random_uuid(), identity_id, valid_date, fund_size::BIGINT
             FROM etfs
             WHERE fund_size IS NOT NULL
             ON CONFLICT (etf_id, valid_date) DO UPDATE

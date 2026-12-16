@@ -56,7 +56,7 @@ class ETFIdentity(Base):
 class FundSize(Base):
     __tablename__ = "fund_sizes"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()"))
     etf_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), nullable=False, index=True)
     valid_date = Column(Date, nullable=False, default=date.today, server_default=text("CURRENT_DATE"))
     fund_size = Column(BigInteger)
