@@ -20,6 +20,7 @@ from app.services.analytics_service import AnalyticsService, _allocation_snapsho
 from app.services.scoring_service import compute_trueetf_scores, compute_portfolio_score
 from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
 from app.services.performance_calculator import calculate_monthly_flows
+from app.load_script import load_fund_size_snapshots
 
 DAY = date(2026, 9, 8)
 APPLE, MICROSOFT, NVIDIA = "US0378331005", "US5949181045", "US67066G1040"
@@ -157,6 +158,22 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(get_fund_size(self.db, identity.id, prior_date), 100)
         self.assertEqual(get_fund_size(self.db, identity.id, DAY - timedelta(days=1)), 100)
         self.assertEqual(get_fund_size(self.db, identity.id, DAY), 200)
+
+    def test_load_script_updates_all_etfs_without_duplicate_rows(self):
+        first_fund = self.fund()
+        second_fund = self.fund()
+
+        first_run = load_fund_size_snapshots(self.db, DAY)
+        second_run = load_fund_size_snapshots(self.db, DAY)
+
+        self.assertEqual(first_run["etfs_processed"], 2)
+        self.assertEqual(first_run["records_created"], 2)
+        self.assertEqual(second_run["records_created"], 0)
+        self.assertEqual(second_run["records_updated"], 2)
+        rows = self.db.query(FundSize).filter(FundSize.valid_date == DAY).all()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row.etf_id for row in rows}, {first_fund.identity_id, second_fund.identity_id})
+        self.assertEqual({row.fund_size for row in rows}, {1_000_000})
 
     def test_flows_endpoint_returns_identity_scoped_points(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
