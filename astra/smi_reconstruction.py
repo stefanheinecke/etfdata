@@ -1227,6 +1227,60 @@ def fetch_ishares_nav_history(etf_isin: str, *, product_url: str | None = None,
                   "count": len(rows), "first_date": rows[0]["date"], "last_date": rows[-1]["date"]}
 
 
+def fetch_ishares_fund_size(etf_isin: str, *, product_url: str | None = None,
+                            cache_dir: str | Path = ".smi_cache") -> dict:
+    """Fetch fund-level Net Assets and its source date from the verified product page."""
+    etf_isin = validate_isin(etf_isin)
+    if product_url is None:
+        url = "https://www.ishares.com/varnish-api/core-search/search/products?" + urlencode({
+            "site": "ishares-uk", "locale": "en-gb", "rows": 20, "start": 0,
+            "userType": "individual", "query": etf_isin})
+        search = json.loads(download_provider(url, "ishares", cache_dir))
+        candidates = search.get("results", [])
+        if len(candidates) != 1 or not str(candidates[0].get("portfolioId", "")).isdigit():
+            raise ValueError("iShares ISIN search did not identify one product")
+        product_url = "https://www.ishares.com/uk/individual/en/products/" + str(candidates[0]["portfolioId"])
+
+    page = ProviderPage()
+    page.feed(download_provider(product_url, "ishares", cache_dir).decode("utf-8-sig"))
+    facts_component = page.components.get("keyFundFacts", {})
+    data_points = {}
+    for container in facts_component.get("containersByNameMap", {}).values():
+        data_points.update(container.get("dataPointsByNameMap", {}))
+
+    actual_isin = (data_points.get("isin") or {}).get("value")
+    if actual_isin != etf_isin:
+        raise ValueError(f"iShares product page ISIN is {actual_isin!r}, expected {etf_isin}")
+
+    point = data_points.get("totalNetAssetsFundLevel") or data_points.get("totalNetAssets")
+    if not point:
+        raise ValueError("iShares product page has no fund-level Net Assets value")
+    try:
+        value = float(point.get("value"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("iShares fund-level Net Assets value is not numeric") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("iShares fund-level Net Assets value must be positive and finite")
+
+    as_of_value = point.get("asOfDate") or point.get("formattedAsOfDate")
+    if not as_of_value:
+        raise ValueError("iShares fund-level Net Assets has no source date")
+    currency = (point.get("prefix") or "").strip().upper()
+    if not currency:
+        currency = str((data_points.get("baseCurrencyCode") or {}).get("value") or "").strip().upper()
+    if not currency:
+        raise ValueError("iShares fund-level Net Assets has no currency")
+
+    return {
+        "etf_isin": etf_isin,
+        "fund_size": int(round(value)),
+        "currency": currency,
+        "as_of": date_text(as_of_value),
+        "source": "iShares product page totalNetAssetsFundLevel",
+        "product_url": product_url,
+    }
+
+
 def field_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value).lower().replace("ä", "a").replace("ö", "o").replace("ü", "u"))
 

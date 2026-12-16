@@ -1,7 +1,9 @@
 """Real services and SQL queries against isolated in-memory SQLite, never the live DB."""
 import asyncio
 from datetime import date, datetime, timedelta
+import html
 import importlib
+import json
 import math
 from pathlib import Path
 import sys
@@ -11,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from app.schemas import ETF, ETFIdentity, FundSize, Holding, Allocation, Performance, ETFScore
@@ -21,6 +24,7 @@ from app.services.scoring_service import compute_trueetf_scores, compute_portfol
 from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
 from app.services.performance_calculator import calculate_monthly_flows
 from app.load_script import load_fund_size_snapshots
+from astra.smi_reconstruction import fetch_ishares_fund_size
 
 DAY = date(2026, 9, 8)
 APPLE, MICROSOFT, NVIDIA = "US0378331005", "US5949181045", "US67066G1040"
@@ -115,6 +119,43 @@ class CapitalFlowCalculatorTests(unittest.TestCase):
         self.assertEqual([point["date"] for point in points], ["2026-01-20", "2026-02-01"])
 
 
+class ISharesFundSizeTests(unittest.TestCase):
+    @patch("astra.smi_reconstruction.download_provider")
+    def test_reads_raw_fund_level_assets_not_rounded_display_millions(self, download):
+        facts = {
+            "componentId": "keyFundFacts",
+            "containersByNameMap": {
+                "default": {
+                    "dataPointsByNameMap": {
+                        "isin": {"value": "IE000SNWS0L0"},
+                        "totalNetAssetsFundLevel": {
+                            "label": "Net Assets of Fund",
+                            "value": 3_010_819_985.24,
+                            "formattedValue": "3,010 M",
+                            "asOfDate": 20261215,
+                            "prefix": "USD",
+                        },
+                    },
+                },
+            },
+        }
+        html_content = (
+            '<walrus-render-on-client componentprops="'
+            + html.escape(json.dumps(facts), quote=True)
+            + '"></walrus-render-on-client>'
+        )
+        download.return_value = html_content.encode()
+
+        result = fetch_ishares_fund_size(
+            "IE000SNWS0L0",
+            product_url="https://www.ishares.com/uk/individual/en/products/345063",
+        )
+
+        self.assertEqual(result["fund_size"], 3_010_819_985)
+        self.assertEqual(result["currency"], "USD")
+        self.assertEqual(result["as_of"], "2026-12-15")
+
+
 class AnalyticsDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
@@ -159,21 +200,32 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(get_fund_size(self.db, identity.id, DAY - timedelta(days=1)), 100)
         self.assertEqual(get_fund_size(self.db, identity.id, DAY), 200)
 
-    def test_load_script_updates_all_etfs_without_duplicate_rows(self):
+    def test_load_script_imports_ishares_net_assets_idempotently(self):
         first_fund = self.fund()
+        first_fund.provider = "iShares"
+        first_fund.currency = "USD"
         second_fund = self.fund()
+        second_fund.provider = "Vanguard"
+        second_fund.currency = "USD"
+        source_date = date(2026, 12, 15)
+        fetcher = lambda isin: {
+            "fund_size": 3_010_819_985,
+            "currency": "USD",
+            "as_of": source_date.isoformat(),
+        }
 
-        first_run = load_fund_size_snapshots(self.db, DAY)
-        second_run = load_fund_size_snapshots(self.db, DAY)
+        first_run = load_fund_size_snapshots(self.db, date(2026, 12, 16), fetcher)
+        second_run = load_fund_size_snapshots(self.db, date(2026, 12, 16), fetcher)
 
-        self.assertEqual(first_run["etfs_processed"], 2)
-        self.assertEqual(first_run["records_created"], 2)
+        self.assertEqual(first_run["etfs_considered"], 1)
+        self.assertEqual(first_run["etfs_imported"], 1)
+        self.assertEqual(first_run["records_created"], 1)
         self.assertEqual(second_run["records_created"], 0)
-        self.assertEqual(second_run["records_updated"], 2)
-        rows = self.db.query(FundSize).filter(FundSize.valid_date == DAY).all()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual({row.etf_id for row in rows}, {first_fund.identity_id, second_fund.identity_id})
-        self.assertEqual({row.fund_size for row in rows}, {1_000_000})
+        self.assertEqual(second_run["records_updated"], 1)
+        rows = self.db.query(FundSize).filter(FundSize.valid_date == source_date).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].etf_id, first_fund.identity_id)
+        self.assertEqual(rows[0].fund_size, 3_010_819_985)
 
     def test_flows_endpoint_returns_identity_scoped_points(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
