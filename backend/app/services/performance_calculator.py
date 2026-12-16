@@ -32,7 +32,7 @@ def calculate_monthly_flows(
     months: int = 36,
     as_of: date | None = None,
 ) -> list[dict]:
-    """Estimate monthly net flows as AUM growth less price return, in percent."""
+    """Estimate net flows between dated AUM snapshots, in percent."""
     today = as_of or date.today()
     cutoff = _months_before(today, months)
 
@@ -69,21 +69,10 @@ def calculate_monthly_flows(
 
     observations = []
     for current_date, current_size in monthly_sizes.values():
-        prior_target = _months_before(current_date, 1)
-        insertion_index = bisect_right(size_dates, prior_target)
-        prior_candidates = [
-            index for index in (insertion_index - 1, insertion_index)
-            if 0 <= index < len(sizes) and sizes[index][0] < current_date
-        ]
-        if not prior_candidates:
+        prior_index = bisect_right(size_dates, current_date) - 2
+        if prior_index < 0:
             continue
-        prior_index = min(
-            prior_candidates,
-            key=lambda index: abs((sizes[index][0] - prior_target).days),
-        )
         prior_date, prior_size = sizes[prior_index]
-        if abs((prior_target - prior_date).days) > 14:
-            continue
 
         prior_price = price_on_or_before(prior_date)
         current_price = price_on_or_before(current_date)
@@ -95,6 +84,8 @@ def calculate_monthly_flows(
         net_flow = aum_growth - price_return
         observations.append({
             "date": current_date.isoformat(),
+            "period_start": prior_date.isoformat(),
+            "period_days": (current_date - prior_date).days,
             "flow_pct": round(net_flow, 2),
             "aum_growth_pct": round(aum_growth, 2),
             "price_return_pct": round(price_return, 2),

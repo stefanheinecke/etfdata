@@ -157,7 +157,7 @@
               </div>
             </div>
             <div class="chart-box"><canvas ref="flowCanvas"></canvas></div>
-            <p class="flow-note">Estimated monthly net flow: fund-size growth less ETF price return.</p>
+            <p class="flow-note">Estimated net flow between dated fund-size observations: fund-size growth less ETF price return over the same period.</p>
           </div>
           <div v-else class="empty-state"><p>Not enough dated fund-size and price history to estimate monthly flows.</p></div>
         </div>
@@ -419,6 +419,9 @@ async function renderFlowChart() {
   const labels = points.map(point => new Date(point.date).toLocaleDateString('en-GB', {
     month: 'short', year: '2-digit',
   }))
+  const formatDate = value => new Date(`${value}T00:00:00`).toLocaleDateString('en-GB', {
+    day: '2-digit', month: 'short', year: 'numeric',
+  })
   flowChartInstance = new Chart(flowCanvas.value, {
     type: 'bar',
     data: {
@@ -443,6 +446,10 @@ async function renderFlowChart() {
           titleColor: '#94a3b8', bodyColor: '#f1f5f9',
           borderColor: 'rgba(255,255,255,0.08)', borderWidth: 1, padding: 10,
           callbacks: {
+            title: items => {
+              const point = points[items[0].dataIndex]
+              return `${formatDate(point.period_start)} to ${formatDate(point.date)}`
+            },
             label: context => {
               const point = points[context.dataIndex]
               const label = point.direction === 'outflow' ? 'Outflow' : 'Inflow'

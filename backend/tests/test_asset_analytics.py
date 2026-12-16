@@ -80,7 +80,7 @@ class CapitalFlowCalculatorTests(unittest.TestCase):
         self.assertEqual(points[1]["direction"], "outflow")
         self.assertLess(points[1]["flow_pct"], 0)
 
-    def test_skips_snapshots_without_recent_month_ago_aum(self):
+    def test_uses_previous_available_aum_snapshot_when_month_is_missing(self):
         sizes = [
             {"date": date(2025, 12, 1), "fund_size": 100},
             {"date": date(2026, 2, 1), "fund_size": 103},
@@ -90,10 +90,10 @@ class CapitalFlowCalculatorTests(unittest.TestCase):
             {"date": date(2026, 2, 1), "close_price": 101},
         ]
 
-        self.assertEqual(
-            calculate_monthly_flows(sizes, prices, months=12, as_of=date(2026, 2, 1)),
-            [],
-        )
+        points = calculate_monthly_flows(sizes, prices, months=12, as_of=date(2026, 2, 1))
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["period_start"], "2025-12-01")
+        self.assertEqual(points[0]["period_days"], 62)
 
     def test_uses_latest_aum_snapshot_per_month(self):
         sizes = [
@@ -162,21 +162,25 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
             routes = importlib.import_module("app.api.routes.etfs")
         fund = self.fund()
-        today = date.today()
-        prior_date = today - timedelta(days=30)
+        prior_date = date(2026, 10, 1)
+        current_date = date(2026, 12, 16)
         self.db.add_all([
             FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100),
-            FundSize(etf_id=fund.identity_id, valid_date=today, fund_size=103),
+            FundSize(etf_id=fund.identity_id, valid_date=current_date, fund_size=103),
             Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
-            Performance(etf_id=fund.identity_id, date=today, close_price=101),
+            Performance(etf_id=fund.identity_id, date=current_date, close_price=101),
         ])
         self.db.flush()
 
-        result = asyncio.run(routes.get_etf_flows(
-            str(fund.identity_id), months=12, db=self.db, api_key=None,
-        ))
+        with patch.object(routes, "resolve_etf", return_value=fund):
+            result = asyncio.run(routes.get_etf_flows(
+                str(fund.identity_id), months=12, db=self.db, api_key=None,
+            ))
 
         self.assertEqual(result["etf_id"], str(fund.identity_id))
+        self.assertEqual(len(result["points"]), 1)
+        self.assertEqual(result["points"][0]["period_start"], "2026-10-01")
+        self.assertEqual(result["points"][0]["date"], "2026-12-16")
         self.assertEqual(result["points"][0]["flow_pct"], 2.0)
         self.assertEqual(result["points"][0]["direction"], "inflow")
 
