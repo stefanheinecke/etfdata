@@ -229,12 +229,16 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_contact_messages_created_at ON contact_messages (created_at)
         """))
         
-        migration_name = "009_normalized_funds_and_snapshots.sql"
-        already_applied = conn.execute(
-            text("SELECT 1 FROM schema_migrations WHERE version = :version"),
-            {"version": migration_name},
-        ).first()
-        if not already_applied:
+        for migration_name in (
+            "009_normalized_funds_and_snapshots.sql",
+            "010_distinct_fund_ids.sql",
+        ):
+            already_applied = conn.execute(
+                text("SELECT 1 FROM schema_migrations WHERE version = :version"),
+                {"version": migration_name},
+            ).first()
+            if already_applied:
+                continue
             conn.execute(text((migration_dir / migration_name).read_text(encoding="utf-8")))
             conn.execute(
                 text("INSERT INTO schema_migrations (version) VALUES (:version)"),
