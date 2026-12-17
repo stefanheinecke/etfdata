@@ -38,20 +38,45 @@ def init_db():
             END $$;
         """))
         conn.commit()
-    Base.metadata.create_all(bind=engine)
-    # Additive column migrations (idempotent via IF NOT EXISTS)
+    from pathlib import Path
+    migration_dir = Path(__file__).resolve().parents[3] / "db" / "migrations"
+    legacy_migrations = (
+        "005_etf_history.sql",
+        "006_fund_size_currency.sql",
+        "007_fund_size_shares_nav.sql",
+    )
     with engine.connect() as conn:
-        from pathlib import Path
-        migration_path = Path(__file__).resolve().parents[3] / "db" / "migrations" / "005_etf_history.sql"
-        if not migration_path.exists():
-            migration_path = Path(__file__).resolve().parents[2] / "db" / "migrations" / "005_etf_history.sql"
-        conn.execute(text(migration_path.read_text(encoding="utf-8")))
-        currency_migration_path = migration_path.with_name("006_fund_size_currency.sql")
-        conn.execute(text(currency_migration_path.read_text(encoding="utf-8")))
-        shares_nav_migration_path = migration_path.with_name("007_fund_size_shares_nav.sql")
-        conn.execute(text(shares_nav_migration_path.read_text(encoding="utf-8")))
-        funds_migration_path = migration_path.with_name("008_funds_and_share_classes.sql")
-        conn.execute(text(funds_migration_path.read_text(encoding="utf-8")))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version VARCHAR(100) PRIMARY KEY,
+                applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+        has_legacy_etfs = conn.execute(text(
+            "SELECT to_regclass('public.etfs') IS NOT NULL"
+        )).scalar()
+        if has_legacy_etfs:
+            applied = {
+                row[0] for row in conn.execute(text("SELECT version FROM schema_migrations")).all()
+            }
+            for migration_name in legacy_migrations:
+                if migration_name in applied:
+                    continue
+                migration_sql = (migration_dir / migration_name).read_text(encoding="utf-8")
+                conn.execute(text(migration_sql))
+                conn.execute(
+                    text("INSERT INTO schema_migrations (version) VALUES (:version)"),
+                    {"version": migration_name},
+                )
+        conn.commit()
+
+    Base.metadata.create_all(bind=engine)
+
+    has_legacy_etfs = False
+    with engine.connect() as conn:
+        has_legacy_etfs = conn.execute(text(
+            "SELECT to_regclass('public.etfs') IS NOT NULL"
+        )).scalar()
         conn.execute(text("""
             DO $$ BEGIN
                 IF EXISTS (
@@ -100,26 +125,29 @@ def init_db():
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_pending_key_requests_browser_token_hash "
             "ON pending_key_requests (browser_token_hash)"
         ))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS dividend_policy VARCHAR(20)"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS replication_method VARCHAR(50)"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS asset_class VARCHAR(50)"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS sfdr_classification VARCHAR(10)"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS inception_date DATE"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS wkn VARCHAR(20)"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS num_constituents INTEGER"))
-        conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS data_source VARCHAR(50)"))
-        conn.execute(text("ALTER TABLE etfs ALTER COLUMN isin SET NOT NULL"))
-        conn.execute(text("ALTER TABLE etfs ALTER COLUMN provider DROP NOT NULL"))
-        conn.execute(text("ALTER TABLE etfs ALTER COLUMN domicile DROP NOT NULL"))
-        conn.execute(text("ALTER TABLE etfs ALTER COLUMN currency DROP NOT NULL"))
+        if has_legacy_etfs:
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS dividend_policy VARCHAR(20)"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS replication_method VARCHAR(50)"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS asset_class VARCHAR(50)"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS sfdr_classification VARCHAR(10)"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS inception_date DATE"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS wkn VARCHAR(20)"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS num_constituents INTEGER"))
+            conn.execute(text("ALTER TABLE etfs ADD COLUMN IF NOT EXISTS data_source VARCHAR(50)"))
+            conn.execute(text("ALTER TABLE etfs ALTER COLUMN isin SET NOT NULL"))
+            conn.execute(text("ALTER TABLE etfs ALTER COLUMN provider DROP NOT NULL"))
+            conn.execute(text("ALTER TABLE etfs ALTER COLUMN domicile DROP NOT NULL"))
+            conn.execute(text("ALTER TABLE etfs ALTER COLUMN currency DROP NOT NULL"))
         conn.execute(text("ALTER TABLE performance ALTER COLUMN currency DROP NOT NULL"))
         conn.execute(text("ALTER TABLE holdings ALTER COLUMN instrument_isin TYPE VARCHAR(50)"))
         conn.execute(text("ALTER TABLE holdings ADD COLUMN IF NOT EXISTS currency VARCHAR(3)"))
         # Drop ticker column — ISIN is now the primary identifier
-        conn.execute(text("ALTER TABLE etfs DROP COLUMN IF EXISTS ticker"))
+        if has_legacy_etfs:
+            conn.execute(text("ALTER TABLE etfs DROP COLUMN IF EXISTS ticker"))
         # Update holdings schema: make instrument_isin nullable and update unique constraint
         # Use DO block to handle migrations safely
-        conn.execute(text("""
+        if has_legacy_etfs:
+            conn.execute(text("""
             DO $$ BEGIN
                 -- Make instrument_isin nullable if it exists
                 IF EXISTS (
@@ -129,7 +157,7 @@ def init_db():
                     ALTER TABLE holdings ALTER COLUMN instrument_isin DROP NOT NULL;
                 END IF;
             END $$;
-        """))
+            """))
         
         migration = Path(__file__).with_name("holdings_isin_unique.sql").read_text(encoding="utf-8")
         conn.execute(text(migration))
@@ -201,4 +229,15 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_contact_messages_created_at ON contact_messages (created_at)
         """))
         
+        migration_name = "009_normalized_funds_and_snapshots.sql"
+        already_applied = conn.execute(
+            text("SELECT 1 FROM schema_migrations WHERE version = :version"),
+            {"version": migration_name},
+        ).first()
+        if not already_applied:
+            conn.execute(text((migration_dir / migration_name).read_text(encoding="utf-8")))
+            conn.execute(
+                text("INSERT INTO schema_migrations (version) VALUES (:version)"),
+                {"version": migration_name},
+            )
         conn.commit()

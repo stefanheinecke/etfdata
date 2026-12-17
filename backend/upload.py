@@ -30,7 +30,7 @@ from app.schemas import Holding, Allocation
 from app.services.etf_history import get_etf
 
 # ---------------------------------------------------------------------------
-# Country lookup (same mapping as ishares_import.py)
+# Country lookup for iShares holdings imports.
 # ---------------------------------------------------------------------------
 _COUNTRY_ISO: dict[str, str] = {
     "Australia": "AU", "Austria": "AT", "Belgium": "BE", "Bermuda": "BM",
