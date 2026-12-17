@@ -1,0 +1,2 @@
+ALTER TABLE fund_sizes ADD COLUMN IF NOT EXISTS shares_outstanding BIGINT;
+ALTER TABLE fund_sizes ADD COLUMN IF NOT EXISTS nav NUMERIC(20, 8);

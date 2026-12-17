@@ -95,6 +95,103 @@ def calculate_monthly_flows(
     return observations
 
 
+def calculate_monthly_fund_flows(
+    fund_sizes: list[dict],
+    share_classes: list[dict],
+    rate_on_or_before,
+    months: int = 36,
+    as_of: date | None = None,
+) -> list[dict]:
+    """Estimate fund net flows from complete, FX-normalized share-class data."""
+    today = as_of or date.today()
+    cutoff = _months_before(today, months)
+    sizes = sorted(row["date"] for row in fund_sizes if row.get("date") is not None)
+    monthly_dates = {}
+    for snapshot_date in sizes:
+        if cutoff <= snapshot_date <= today:
+            monthly_dates[(snapshot_date.year, snapshot_date.month)] = snapshot_date
+
+    def snapshot_on_or_before(series: list[dict], target: date):
+        candidates = [row for row in series if row.get("date") is not None and row["date"] <= target]
+        if not candidates:
+            return None
+        row = max(candidates, key=lambda item: item["date"])
+        if (target - row["date"]).days > 7:
+            return None
+        return row
+
+    observations = []
+    for current_date in monthly_dates.values():
+        prior_dates = [snapshot_date for snapshot_date in sizes if snapshot_date < current_date]
+        if not prior_dates:
+            continue
+        prior_date = max(prior_dates)
+        prior_assets_total = 0.0
+        current_assets_total = 0.0
+        expected_price_gain = 0.0
+        included_classes = 0
+
+        for share_class in share_classes:
+            prior = snapshot_on_or_before(share_class.get("snapshots", []), prior_date)
+            current = snapshot_on_or_before(share_class.get("snapshots", []), current_date)
+            if not prior or not current:
+                continue
+            prior_nav = prior.get("nav")
+            current_nav = current.get("nav")
+            try:
+                prior_nav = float(prior_nav)
+                current_nav = float(current_nav)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(prior_nav) or not math.isfinite(current_nav) or prior_nav <= 0 or current_nav <= 0:
+                continue
+
+            prior_assets = prior.get("net_assets")
+            current_assets = current.get("net_assets")
+            if prior_assets is None and prior.get("shares_outstanding") is not None:
+                prior_assets = prior["shares_outstanding"] * prior_nav
+            if current_assets is None and current.get("shares_outstanding") is not None:
+                current_assets = current["shares_outstanding"] * current_nav
+            try:
+                prior_assets = float(prior_assets)
+                current_assets = float(current_assets)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(prior_assets) or not math.isfinite(current_assets) or prior_assets <= 0 or current_assets <= 0:
+                continue
+
+            prior_currency = prior.get("currency") or share_class.get("currency")
+            current_currency = current.get("currency") or share_class.get("currency")
+            prior_rate = rate_on_or_before(prior_currency, prior["date"])
+            current_rate = rate_on_or_before(current_currency, current["date"])
+            if prior_rate is None or current_rate is None:
+                continue
+            prior_assets_base = prior_assets * prior_rate
+            current_assets_base = current_assets * current_rate
+            prior_assets_total += prior_assets_base
+            current_assets_total += current_assets_base
+            expected_price_gain += prior_assets_base * (current_nav / prior_nav - 1)
+            included_classes += 1
+
+        if included_classes != len(share_classes) or prior_assets_total <= 0:
+            continue
+        aum_growth = (current_assets_total / prior_assets_total - 1) * 100
+        price_return = expected_price_gain / prior_assets_total * 100
+        net_flow = aum_growth - price_return
+        observations.append({
+            "date": current_date.isoformat(),
+            "period_start": prior_date.isoformat(),
+            "period_days": (current_date - prior_date).days,
+            "flow_pct": round(net_flow, 2),
+            "aum_growth_pct": round(aum_growth, 2),
+            "price_return_pct": round(price_return, 2),
+            "direction": "outflow" if net_flow < 0 else "inflow",
+            "share_classes_used": included_classes,
+        })
+
+    return observations
+
+
 def calculate_metrics(prices: list[dict], risk_free_rate: float = 0.025) -> dict:
     """
     Calculate performance metrics from a list of price records.

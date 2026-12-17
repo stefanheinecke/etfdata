@@ -1265,17 +1265,66 @@ def fetch_ishares_fund_size(etf_isin: str, *, product_url: str | None = None,
     as_of_value = point.get("asOfDate") or point.get("formattedAsOfDate")
     if not as_of_value:
         raise ValueError("iShares fund-level Net Assets has no source date")
+    as_of = date_text(as_of_value)
     currency = (point.get("prefix") or "").strip().upper()
     if not currency:
         currency = str((data_points.get("baseCurrencyCode") or {}).get("value") or "").strip().upper()
     if not currency:
         raise ValueError("iShares fund-level Net Assets has no currency")
 
+    class_assets_point = data_points.get("totalNetAssets") or {}
+    class_assets = class_assets_point.get("value")
+    try:
+        class_assets = float(class_assets) if class_assets is not None else None
+    except (TypeError, ValueError, OverflowError):
+        class_assets = None
+    if class_assets is not None and (not math.isfinite(class_assets) or class_assets <= 0):
+        class_assets = None
+    class_currency = (class_assets_point.get("prefix") or "").strip().upper()
+    if not class_currency:
+        class_currency = str((data_points.get("seriesBaseCurrencyCode") or {}).get("value") or "").strip().upper()
+
+    fund_currency = str((data_points.get("baseCurrencyCode") or {}).get("value") or currency).strip().upper()
+
+    shares_outstanding = None
+    shares_point = data_points.get("sharesOutstanding")
+    if shares_point:
+        shares_date = shares_point.get("asOfDate") or shares_point.get("formattedAsOfDate")
+        try:
+            shares_value = float(shares_point.get("value"))
+        except (TypeError, ValueError, OverflowError):
+            shares_value = 0
+        if shares_date and date_text(shares_date) == as_of and math.isfinite(shares_value) and shares_value > 0:
+            shares_outstanding = int(round(shares_value))
+
+    nav = None
+    try:
+        chart = page.components["performance"]["containersByNameMap"]["chart"]["dataPointsByNameMap"]
+        nav_data = chart["navData"]
+        nav_dates = nav_data["asOfDate"]
+        nav_values = nav_data["formattedValue"]
+        if len(nav_dates) == len(nav_values):
+            for nav_date, nav_value in zip(nav_dates, nav_values):
+                if date_text(nav_date) != as_of:
+                    continue
+                parsed_nav = float(str(nav_value).replace(",", ""))
+                if math.isfinite(parsed_nav) and parsed_nav > 0:
+                    nav = parsed_nav
+                break
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+
     return {
         "etf_isin": etf_isin,
         "fund_size": int(round(value)),
         "currency": currency,
-        "as_of": date_text(as_of_value),
+        "fund_currency": fund_currency,
+        "share_class_assets": class_assets,
+        "share_class_currency": class_currency or None,
+        "shares_outstanding": shares_outstanding,
+        "nav": nav,
+        "dividend_policy": (data_points.get("useOfProfitsCode") or {}).get("value"),
+        "as_of": as_of,
         "source": "iShares product page totalNetAssetsFundLevel",
         "product_url": product_url,
     }

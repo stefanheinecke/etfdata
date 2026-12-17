@@ -3,11 +3,18 @@
 from datetime import date, datetime, timezone
 import importlib.util
 import json
+import math
 from pathlib import Path
 import sys
 
-from app.schemas import ETF, FundSize
-from app.services.etf_history import latest_etf_query, upsert_fund_size
+from app.schemas import ETF, ETFFund, FundSize
+from app.services.etf_history import (
+    aggregate_complete_funds,
+    ensure_share_class,
+    latest_etf_query,
+    upsert_fund_size,
+    upsert_share_class_snapshot,
+)
 
 
 def fetch_ishares_fund_size(isin: str) -> dict:
@@ -60,10 +67,29 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progre
             source_date = date.fromisoformat(source["as_of"])
             fund_size = source["fund_size"]
             source_currency = source["currency"].strip().upper()
+            fund_currency = (source.get("fund_currency") or source_currency).strip().upper()
+            class_currency = (source.get("share_class_currency") or etf.currency or source_currency).strip().upper()
+            class_assets = source.get("share_class_assets")
+            shares_outstanding = source.get("shares_outstanding")
+            nav = source.get("nav")
             if not isinstance(fund_size, int) or isinstance(fund_size, bool) or fund_size <= 0:
                 raise ValueError("source returned an invalid fund size")
             if not source_currency:
                 raise ValueError("source returned no currency")
+            if class_assets is not None:
+                class_assets = float(class_assets)
+                if not math.isfinite(class_assets) or class_assets <= 0:
+                    class_assets = None
+            if shares_outstanding is not None and (
+                not isinstance(shares_outstanding, int)
+                or isinstance(shares_outstanding, bool)
+                or shares_outstanding <= 0
+            ):
+                raise ValueError("source returned invalid shares outstanding")
+            if nav is not None:
+                nav = float(nav)
+                if not math.isfinite(nav) or nav <= 0:
+                    raise ValueError("source returned an invalid NAV")
         except Exception as exc:
             errors.append(f"{etf.isin}: {exc}")
             if progress:
@@ -71,17 +97,41 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progre
             continue
 
         exists = db.query(FundSize.id).filter_by(
-            etf_id=etf.identity_id,
+            fund_id=ensure_share_class(db, etf.identity_id, source_date).fund_id,
             valid_date=source_date,
         ).first() is not None
-        upsert_fund_size(db, etf.identity_id, fund_size, source_date, source_currency)
+        share_class = ensure_share_class(
+            db, etf.identity_id, source_date, fund_currency=fund_currency
+        )
+        if class_currency:
+            share_class.currency = class_currency
+        if source.get("dividend_policy") in ("Accumulating", "Distributing"):
+            share_class.dividend_policy = source["dividend_policy"]
+        if source.get("hedged") is not None:
+            share_class.hedged = bool(source["hedged"])
+        share_class_snapshot = upsert_share_class_snapshot(
+            db,
+            etf.identity_id,
+            source_date,
+            class_currency,
+            shares_outstanding,
+            nav,
+            class_assets,
+        )
+        fund = db.query(ETFFund).filter_by(id=share_class.fund_id).first()
+        if not (fund and fund.share_classes_complete):
+            upsert_fund_size(db, etf.identity_id, fund_size, source_date, fund_currency)
         if exists:
             updated += 1
         else:
             created += 1
         if progress:
-            progress(f"[{index}/{len(etfs)}] Saved {etf.isin} AUM for {source_date} ({source_currency}).")
+            progress(
+                f"[{index}/{len(etfs)}] Saved {etf.isin} share-class metrics for "
+                f"{share_class_snapshot.valid_date} ({class_currency}); fund AUM currency {fund_currency}."
+            )
 
+    aggregate_complete_funds(db, as_of)
     db.flush()
     return {
         "as_of": as_of.isoformat(),

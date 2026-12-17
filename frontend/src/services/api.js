@@ -23,6 +23,9 @@ export const etfService = {
   getETFById(etfId) {
     return api.get(`/etfs/${etfId}`)
   },
+  getShareClasses(etfId) {
+    return api.get(`/etfs/${etfId}/share-classes`)
+  },
   getHoldings(etfId, date = null) {
     return api.get(`/etfs/${etfId}/holdings`, { params: { date } })
   },

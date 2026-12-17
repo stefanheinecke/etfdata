@@ -16,13 +16,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from app.schemas import ETF, ETFIdentity, FundSize, FXRate, Holding, Allocation, Performance, ETFScore
+from app.schemas import (
+    ETF, ETFIdentity, ETFFund, ETFShareClass, FundSize, FXRate,
+    Holding, Allocation, Performance, ETFScore, ShareClassSnapshot,
+)
 from app.models import ETFResponse, ExposureRequest
 from app.services.asset_classes import normalize_asset_class, normalize_isin, normalize_bucket
 from app.services.analytics_service import AnalyticsService, _allocation_snapshot, _holdings_snapshot
 from app.services.scoring_service import _compute_raw_metrics, compute_trueetf_scores, compute_portfolio_score
-from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size, upsert_fund_size
-from app.services.performance_calculator import calculate_monthly_flows
+from app.services.etf_history import (
+    aggregate_complete_funds,
+    assign_share_class_to_fund,
+    create_or_get_etf_version,
+    ensure_share_class,
+    get_etf,
+    get_fund_size,
+    upsert_fund_size,
+    upsert_share_class_snapshot,
+)
+from app.services.performance_calculator import calculate_monthly_flows, calculate_monthly_fund_flows
 from app.load_script import load_fund_size_snapshots
 from astra.smi_reconstruction import fetch_ishares_fund_size
 
@@ -118,6 +130,33 @@ class CapitalFlowCalculatorTests(unittest.TestCase):
 
         self.assertEqual([point["date"] for point in points], ["2026-01-20", "2026-02-01"])
 
+    def test_fund_flows_aggregate_share_classes_after_fx_conversion(self):
+        prior_date = date(2026, 10, 1)
+        current_date = date(2026, 12, 16)
+        fund_sizes = [{"date": prior_date, "fund_size": 1000}, {"date": current_date, "fund_size": 1050}]
+        classes = [
+            {"currency": "GBP", "snapshots": [
+                {"date": prior_date, "currency": "GBP", "net_assets": 500, "nav": 10},
+                {"date": current_date, "currency": "GBP", "net_assets": 550, "nav": 11},
+            ]},
+            {"currency": "USD", "snapshots": [
+                {"date": prior_date, "currency": "USD", "net_assets": 625, "nav": 25},
+                {"date": current_date, "currency": "USD", "net_assets": 625, "nav": 25},
+            ]},
+        ]
+        points = calculate_monthly_fund_flows(
+            fund_sizes,
+            classes,
+            lambda currency, day: 0.8 if currency == "USD" else 1.0,
+            months=12,
+            as_of=current_date,
+        )
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["aum_growth_pct"], 5.0)
+        self.assertEqual(points[0]["price_return_pct"], 5.0)
+        self.assertEqual(points[0]["flow_pct"], 0.0)
+        self.assertEqual(points[0]["share_classes_used"], 2)
+
 
 class ISharesFundSizeTests(unittest.TestCase):
     @patch("astra.smi_reconstruction.download_provider")
@@ -135,6 +174,23 @@ class ISharesFundSizeTests(unittest.TestCase):
                             "asOfDate": 20261215,
                             "prefix": "USD",
                         },
+                        "sharesOutstanding": {
+                            "value": 75_717_900,
+                            "asOfDate": 20261215,
+                        },
+                    },
+                },
+            },
+        }
+        performance = {
+            "componentId": "performance",
+            "containersByNameMap": {
+                "chart": {
+                    "dataPointsByNameMap": {
+                        "navData": {
+                            "asOfDate": [20261214, 20261215],
+                            "formattedValue": ["11.66", "11.52"],
+                        },
                     },
                 },
             },
@@ -142,6 +198,9 @@ class ISharesFundSizeTests(unittest.TestCase):
         html_content = (
             '<walrus-render-on-client componentprops="'
             + html.escape(json.dumps(facts), quote=True)
+            + '"></walrus-render-on-client>'
+            + '<walrus-render-on-client componentprops="'
+            + html.escape(json.dumps(performance), quote=True)
             + '"></walrus-render-on-client>'
         )
         download.return_value = html_content.encode()
@@ -154,12 +213,17 @@ class ISharesFundSizeTests(unittest.TestCase):
         self.assertEqual(result["fund_size"], 3_010_819_985)
         self.assertEqual(result["currency"], "USD")
         self.assertEqual(result["as_of"], "2026-12-15")
+        self.assertEqual(result["shares_outstanding"], 75_717_900)
+        self.assertEqual(result["nav"], 11.52)
 
 
 class AnalyticsDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
-        for model in (ETFIdentity, ETF, FundSize, FXRate, Holding, Allocation, Performance, ETFScore):
+        for model in (
+            ETFIdentity, ETFFund, ETFShareClass, ShareClassSnapshot, ETF,
+            FundSize, FXRate, Holding, Allocation, Performance, ETFScore,
+        ):
             model.__table__.create(self.engine)
         self.db = Session(self.engine)
         self.addCleanup(self.engine.dispose)
@@ -211,6 +275,8 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         fetcher = lambda isin: {
             "fund_size": 3_010_819_985,
             "currency": "USD",
+            "shares_outstanding": 250_000_000,
+            "nav": 12.04,
             "as_of": source_date.isoformat(),
         }
 
@@ -224,9 +290,17 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(second_run["records_updated"], 1)
         rows = self.db.query(FundSize).filter(FundSize.valid_date == source_date).all()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].etf_id, first_fund.identity_id)
+        share_class = self.db.query(ETFShareClass).filter_by(identity_id=first_fund.identity_id).one()
+        self.assertEqual(rows[0].fund_id, share_class.fund_id)
         self.assertEqual(rows[0].fund_size, 3_010_819_985)
         self.assertEqual(rows[0].currency, "USD")
+        class_snapshot = self.db.query(ShareClassSnapshot).filter_by(
+            share_class_id=first_fund.identity_id,
+            valid_date=source_date,
+        ).one()
+        self.assertEqual(class_snapshot.shares_outstanding, 250_000_000)
+        self.assertEqual(float(class_snapshot.nav), 12.04)
+        self.assertIsNone(class_snapshot.net_assets)
 
     def test_scoring_converts_fund_size_using_snapshot_currency(self):
         fund = self.fund()
@@ -236,6 +310,29 @@ class AnalyticsDatabaseTests(unittest.TestCase):
             metrics = _compute_raw_metrics(self.db, fund, DAY)
         get_rate.assert_called_once_with(self.db, "USD")
         self.assertEqual(metrics["fund_size_usd"], 3_010_819_985)
+
+    def test_complete_fund_aggregates_mapped_share_classes_in_base_currency(self):
+        usd_class = self.fund()
+        usd_class.currency = "USD"
+        gbp_class = self.fund()
+        gbp_class.currency = "GBP"
+        usd_mapping = ensure_share_class(self.db, usd_class.identity_id, DAY, fund_currency="USD")
+        ensure_share_class(self.db, gbp_class.identity_id, DAY, fund_currency="GBP")
+        fund = self.db.query(ETFFund).filter_by(id=usd_mapping.fund_id).one()
+        fund.base_currency = "GBP"
+        fund.share_classes_complete = True
+        assign_share_class_to_fund(self.db, gbp_class.identity_id, fund.id)
+        self.db.add(FXRate(date=DAY, source_currency="GBP", target_currency="USD", rate=0.8))
+        upsert_share_class_snapshot(self.db, usd_class.identity_id, DAY, "USD", 10, 10.0, 100.0)
+        upsert_share_class_snapshot(self.db, gbp_class.identity_id, DAY, "GBP", 8, 10.0, 80.0)
+        self.db.flush()
+
+        updated = aggregate_complete_funds(self.db, DAY)
+        snapshot = self.db.query(FundSize).filter_by(fund_id=fund.id, valid_date=DAY).one()
+
+        self.assertEqual(updated, [fund.id])
+        self.assertEqual(snapshot.fund_size, 205)
+        self.assertEqual(snapshot.currency, "GBP")
 
     def test_flows_endpoint_returns_identity_scoped_points(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
@@ -288,6 +385,53 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(len(result["points"]), 1)
         self.assertEqual(result["points"][0]["aum_growth_pct"], -4.0)
         self.assertEqual(result["points"][0]["flow_pct"], -4.0)
+
+    def test_flows_endpoint_uses_all_complete_fund_share_classes(self):
+        with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
+            routes = importlib.import_module("app.api.routes.etfs")
+        usd_class = self.fund()
+        usd_class.currency = "USD"
+        gbp_class = self.fund()
+        gbp_class.currency = "GBP"
+        usd_mapping = ensure_share_class(self.db, usd_class.identity_id, DAY, fund_currency="USD")
+        ensure_share_class(self.db, gbp_class.identity_id, DAY, fund_currency="GBP")
+        fund = self.db.query(ETFFund).filter_by(id=usd_mapping.fund_id).one()
+        fund.base_currency = "GBP"
+        fund.share_classes_complete = True
+        assign_share_class_to_fund(self.db, gbp_class.identity_id, fund.id)
+        prior_date = date(2026, 10, 1)
+        current_date = date(2026, 12, 16)
+        for fx_date in (prior_date, current_date):
+            self.db.add(FXRate(date=fx_date, source_currency="GBP", target_currency="USD", rate=0.8))
+        for identity_id, currency, prior_assets, current_assets, prior_nav, current_nav in (
+            (usd_class.identity_id, "USD", 100, 110, 10, 11),
+            (gbp_class.identity_id, "GBP", 100, 100, 10, 10),
+        ):
+            upsert_share_class_snapshot(self.db, identity_id, prior_date, currency, 10, prior_nav, prior_assets)
+            upsert_share_class_snapshot(self.db, identity_id, current_date, currency, 10, current_nav, current_assets)
+        aggregate_complete_funds(self.db, prior_date)
+        aggregate_complete_funds(self.db, current_date)
+        self.db.flush()
+
+        classes_result = asyncio.run(routes.get_etf_share_classes(
+            str(usd_class.identity_id), valid_date=None, db=self.db, api_key=None,
+        ))
+        self.assertEqual(classes_result["fund_currency"], "GBP")
+        self.assertTrue(classes_result["share_classes_complete"])
+        self.assertEqual(len(classes_result["share_classes"]), 2)
+        self.assertEqual({item["currency"] for item in classes_result["share_classes"]}, {"USD", "GBP"})
+
+        with patch.object(routes, "resolve_etf", return_value=usd_class):
+            result = asyncio.run(routes.get_etf_flows(
+                str(usd_class.identity_id), months=12, db=self.db, api_key=None,
+            ))
+
+        self.assertEqual(result["fund_id"], str(fund.id))
+        self.assertEqual(result["currency"], "GBP")
+        self.assertTrue(result["share_classes_complete"])
+        self.assertEqual(len(result["points"]), 1)
+        self.assertEqual(result["points"][0]["share_classes_used"], 2)
+        self.assertEqual(result["points"][0]["flow_pct"], 0.0)
 
     def test_flows_endpoint_refreshes_stale_ishares_prices(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):

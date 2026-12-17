@@ -35,9 +35,23 @@ class ETFUpdateBody(BaseModel):
     domicile: Optional[str] = None
     fund_size: Optional[int] = None
     fund_size_currency: Optional[str] = None
+    hedged: Optional[bool] = None
     valid_date: Optional[date_type] = None
     dividend_policy: Optional[str] = None
     replication_method: Optional[str] = None
+
+
+class ETFShareClassUpdateBody(BaseModel):
+    fund_id: UUID
+    currency: Optional[str] = None
+    dividend_policy: Optional[str] = None
+    hedged: Optional[bool] = None
+
+
+class ETFFundUpdateBody(BaseModel):
+    name: Optional[str] = None
+    base_currency: Optional[str] = None
+    share_classes_complete: Optional[bool] = None
 
 
 class HoldingUpdateBody(BaseModel):
@@ -751,6 +765,89 @@ def update_etf_metadata(
         "fund_size_currency": (fund_size.currency or etf.currency) if fund_size else None,
         "benchmark": etf.benchmark, "dividend_policy": etf.dividend_policy,
         "replication_method": etf.replication_method,
+    }
+
+
+@router.get("/funds")
+def list_etf_funds(
+    db: Session = Depends(get_db),
+    _: None = Depends(verify_admin_secret),
+):
+    from app.schemas import ETFIdentity, ETFFund, ETFShareClass
+
+    funds = db.query(ETFFund).order_by(ETFFund.name, ETFFund.id).all()
+    result = []
+    for fund in funds:
+        classes = db.query(ETFShareClass).filter_by(fund_id=fund.id).all()
+        identities = db.query(ETFIdentity).filter(
+            ETFIdentity.id.in_([item.identity_id for item in classes])
+        ).all() if classes else []
+        result.append({
+            "id": str(fund.id),
+            "name": fund.name,
+            "provider": fund.provider,
+            "base_currency": fund.base_currency,
+            "share_classes_complete": fund.share_classes_complete,
+            "share_class_isins": sorted(identity.isin for identity in identities),
+        })
+    return result
+
+
+@router.patch("/funds/{fund_id}")
+def update_etf_fund(
+    fund_id: UUID,
+    body: ETFFundUpdateBody,
+    db: Session = Depends(get_db),
+    _: None = Depends(verify_admin_secret),
+):
+    from app.schemas import ETFFund
+
+    fund = db.query(ETFFund).filter_by(id=fund_id).first()
+    if fund is None:
+        raise HTTPException(status_code=404, detail="Fund not found")
+    if body.name is not None:
+        fund.name = body.name.strip()[:255]
+    if body.base_currency is not None:
+        fund.base_currency = body.base_currency.strip().upper()[:3] or None
+    if body.share_classes_complete is not None:
+        fund.share_classes_complete = body.share_classes_complete
+    db.commit()
+    return {
+        "id": str(fund.id),
+        "name": fund.name,
+        "base_currency": fund.base_currency,
+        "share_classes_complete": fund.share_classes_complete,
+    }
+
+
+@router.patch("/share-classes/{isin}")
+def update_share_class_mapping(
+    isin: str,
+    body: ETFShareClassUpdateBody,
+    db: Session = Depends(get_db),
+    _: None = Depends(verify_admin_secret),
+):
+    from app.services.etf_history import assign_share_class_to_fund, resolve_identity_id
+
+    identity_id = resolve_identity_id(db, isin)
+    if identity_id is None:
+        raise HTTPException(status_code=404, detail=f"Share class {isin.upper()} not found")
+    try:
+        share_class = assign_share_class_to_fund(
+            db, identity_id, body.fund_id,
+            currency=body.currency,
+            dividend_policy=body.dividend_policy,
+            hedged=body.hedged,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    db.commit()
+    return {
+        "isin": isin.strip().upper(),
+        "fund_id": str(share_class.fund_id),
+        "currency": share_class.currency,
+        "dividend_policy": share_class.dividend_policy,
+        "hedged": share_class.hedged,
     }
 
 

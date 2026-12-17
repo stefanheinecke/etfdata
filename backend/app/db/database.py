@@ -48,6 +48,10 @@ def init_db():
         conn.execute(text(migration_path.read_text(encoding="utf-8")))
         currency_migration_path = migration_path.with_name("006_fund_size_currency.sql")
         conn.execute(text(currency_migration_path.read_text(encoding="utf-8")))
+        shares_nav_migration_path = migration_path.with_name("007_fund_size_shares_nav.sql")
+        conn.execute(text(shares_nav_migration_path.read_text(encoding="utf-8")))
+        funds_migration_path = migration_path.with_name("008_funds_and_share_classes.sql")
+        conn.execute(text(funds_migration_path.read_text(encoding="utf-8")))
         conn.execute(text("""
             DO $$ BEGIN
                 IF EXISTS (

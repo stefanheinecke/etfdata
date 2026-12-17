@@ -65,6 +65,30 @@
             </dl>
           </div>
         </div>
+        <div v-if="activeTab === 'Overview'" class="share-classes-block">
+          <div class="info-head">Share Classes</div>
+          <p v-if="shareClassesMeta && !shareClassesMeta.share_classes_complete" class="flow-note">
+            This mapping is not marked complete. Fund AUM uses the provider-reported total until all classes are linked and confirmed.
+          </p>
+          <div v-if="shareClassesLoading" class="loading">Loading share classes…</div>
+          <div v-else-if="shareClasses.length" class="table-wrap">
+            <table class="data-tbl">
+              <thead><tr><th>ISIN</th><th>Currency</th><th>Distribution</th><th>Hedged</th><th>Shares outstanding</th><th>NAV</th><th>Class assets</th></tr></thead>
+              <tbody>
+                <tr v-for="item in shareClasses" :key="item.isin">
+                  <td><code class="mono">{{ item.isin }}</code></td>
+                  <td>{{ item.currency || '—' }}</td>
+                  <td>{{ item.dividend_policy || '—' }}</td>
+                  <td>{{ item.hedged == null ? '—' : item.hedged ? 'Yes' : 'No' }}</td>
+                  <td>{{ item.shares_outstanding != null ? Number(item.shares_outstanding).toLocaleString() : '—' }}</td>
+                  <td>{{ item.nav != null ? `${Number(item.nav).toFixed(2)} ${item.currency || ''}` : '—' }}</td>
+                  <td>{{ item.net_assets != null ? `${fmtSize(item.net_assets)} ${item.currency || ''}` : '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else-if="!shareClassesLoading" class="empty-state">No share classes are mapped to this fund.</p>
+        </div>
 
         <!-- ── Holdings ──────────────────────────────────── -->
         <div v-if="activeTab === 'Holdings'">
@@ -157,9 +181,9 @@
               </div>
             </div>
             <div class="chart-box"><canvas ref="flowCanvas"></canvas></div>
-            <p class="flow-note">Estimated net flow: fund-size growth less ETF price return. AUM snapshots are converted to {{ etf?.currency || 'ETF currency' }} using FX rates dated on or before each snapshot; snapshots without a comparable rate are excluded.</p>
+            <p class="flow-note">{{ flowNote }}</p>
           </div>
-          <div v-else class="empty-state"><p>Not enough dated fund-size and price history to estimate monthly flows.</p></div>
+          <div v-else class="empty-state"><p>{{ flowEmptyMessage }}</p></div>
         </div>
 
         <!-- ── Risk ─────────────────────────────────────── -->
@@ -225,7 +249,11 @@ const holdings = ref([])
 const allocations = ref([])
 const performance = ref([])
 const flowData = ref([])
+const flowMeta = ref(null)
 const flowsLoaded = ref(false)
+const shareClasses = ref([])
+const shareClassesMeta = ref(null)
+const shareClassesLoading = ref(false)
 const etfRisk = ref(null)
 const explanation = ref(null)
 const explanationLoading = ref(false)
@@ -251,7 +279,7 @@ const headerKpis = computed(() => {
     { label: 'TER', value: e.ter != null ? e.ter + '%' : '—' },
     { label: 'Domicile', value: e.domicile || '—' },
     { label: 'Currency', value: e.currency || '—' },
-    { label: fundSizeLabel(e.fund_size_currency || e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
+    { label: fundSizeLabel(e.fund_size_currency || e.fund_currency || e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
   ]
 })
 
@@ -262,8 +290,11 @@ const fundRows = computed(() => {
     { label: 'ISIN', value: e.isin || '—' },
     { label: 'Provider', value: e.provider || '—' },
     { label: 'Domicile', value: e.domicile || '—' },
-    { label: 'Currency', value: e.currency || '—' },
+    { label: 'Share-class currency', value: e.currency || '—' },
     { label: 'TER', value: e.ter != null ? e.ter + '%' : '—' },
+    { label: 'Class shares outstanding', value: e.shares_outstanding != null ? Number(e.shares_outstanding).toLocaleString() : '—' },
+    { label: `Class NAV (${e.currency || '—'})`, value: e.nav != null ? Number(e.nav).toFixed(2) : '—' },
+    { label: 'Hedged', value: e.hedged == null ? '—' : e.hedged ? 'Yes' : 'No' },
     { label: 'Dividend Policy', value: e.dividend_policy || '—' },
   ]
 })
@@ -271,7 +302,7 @@ const strategyRows = computed(() => {
   const e = etf.value; if (!e) return []
   return [
     { label: 'Benchmark / Index', value: e.benchmark || '—' },
-    { label: fundSizeLabel(e.fund_size_currency || e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
+    { label: fundSizeLabel(e.fund_size_currency || e.fund_currency || e.currency), value: e.fund_size != null ? fmtSize(e.fund_size) : '—' },
   ]
 })
 
@@ -351,6 +382,19 @@ const flowSummary = computed(() => {
     { label: 'Price return', value: fmt(point.price_return_pct), color: 'var(--text)' },
     { label: 'As of', value: point.date, color: 'var(--text)' },
   ]
+})
+const flowNote = computed(() => {
+  const currency = flowMeta.value?.currency || etf.value?.fund_currency || 'fund currency'
+  if (flowMeta.value?.share_classes_complete) {
+    return `Estimated net flow combines ${flowMeta.value.share_class_count} mapped share classes in ${currency}. Each class's assets and NAV return are normalized using FX rates on or before their snapshot dates.`
+  }
+  return `Estimated net flow uses this class's NAV against provider-reported fund AUM in ${currency}. The share-class mapping is incomplete, so this is not a consolidated class-by-class flow estimate.`
+})
+const flowEmptyMessage = computed(() => {
+  if (flowMeta.value && !flowMeta.value.share_classes_complete && flowMeta.value.share_class_count > 1) {
+    return 'Complete the fund share-class mapping before estimating consolidated inflows and outflows.'
+  }
+  return 'Not enough dated fund-size and price history to estimate monthly flows.'
 })
 
 function setPeriod(label) { activePeriod.value = label; renderChart() }
@@ -505,7 +549,22 @@ function fmtSize(n) {
   return n.toLocaleString()
 }
 function fundSizeLabel(currency) {
-  return `Fund size in source currency${currency ? ` (${currency})` : ''}`
+  return `Fund AUM${currency ? ` (${currency})` : ''}`
+}
+
+async function loadShareClasses() {
+  if (!etf.value) return
+  shareClassesLoading.value = true
+  try {
+    const response = await etfService.getShareClasses(etf.value.id)
+    shareClasses.value = response.data.share_classes || []
+    shareClassesMeta.value = response.data
+  } catch (error) {
+    shareClasses.value = []
+    shareClassesMeta.value = null
+  } finally {
+    shareClassesLoading.value = false
+  }
 }
 
 async function switchTab(tab) {
@@ -539,6 +598,7 @@ async function loadTab(tab) {
     } else if (tab === 'Inflow/Outflow') {
       const r = await etfService.getFlows(etf.value.id)
       flowData.value = r.data.points || []
+      flowMeta.value = r.data
       flowsLoaded.value = true
     } else if (tab === 'Risk') {
       const r = await etfService.getETFRiskMetrics(etf.value.id)
@@ -566,11 +626,13 @@ async function loadExplanation() {
 watch(() => etf.value?.id, () => {
   activeTab.value = 'Overview'
   holdings.value = []; allocations.value = []
-  performance.value = []; flowData.value = []; flowsLoaded.value = false; etfRisk.value = null
+  performance.value = []; flowData.value = []; flowMeta.value = null; flowsLoaded.value = false; etfRisk.value = null
+  shareClasses.value = []; shareClassesMeta.value = null
   expandedGroups.value = new Set(); activePeriod.value = '1M'
   if (chartInstance) { chartInstance.destroy(); chartInstance = null }
   if (flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
-}, { immediate: false })
+  loadShareClasses()
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   if (chartInstance) chartInstance.destroy()

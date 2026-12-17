@@ -16,6 +16,7 @@ class ETFBase(BaseModel):
     benchmark: Optional[str] = None
     currency: Optional[str] = None
     dividend_policy: Optional[str] = None
+    hedged: Optional[bool] = None
     listings: Optional[dict] = None
 
 class ETFCreate(ETFBase):
@@ -38,6 +39,12 @@ class ETFResponse(ETFBase):
 
     fund_size_usd: Optional[float] = None
     fund_size_currency: Optional[str] = None
+    fund_id: Optional[UUID] = None
+    fund_name: Optional[str] = None
+    fund_currency: Optional[str] = None
+    shares_outstanding: Optional[int] = None
+    nav: Optional[float] = None
+    share_classes_complete: Optional[bool] = None
     num_constituents: Optional[int] = None
     holdings_count: Optional[int] = None
     created_at: datetime
