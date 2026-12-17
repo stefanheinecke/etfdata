@@ -232,6 +232,7 @@ def init_db():
         for migration_name in (
             "009_normalized_funds_and_snapshots.sql",
             "010_distinct_fund_ids.sql",
+            "011_ishares_core_msci_world_share_classes.sql",
         ):
             already_applied = conn.execute(
                 text("SELECT 1 FROM schema_migrations WHERE version = :version"),
