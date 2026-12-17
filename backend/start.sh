@@ -10,7 +10,7 @@ echo "🚀 Starting ETF Analytics API Backend..."
 
 # Initialize database
 echo "📊 Initializing database..."
-python -c "from app.db.database import init_db; init_db()" || echo "⚠ init_db failed, continuing..."
+python -c "from app.db.database import init_db; init_db()"
 echo "✓ Database initialized"
 
 # Start the application
