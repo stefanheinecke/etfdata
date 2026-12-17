@@ -17,11 +17,16 @@ from datetime import datetime
 from typing import List, Optional, Dict
 from uuid import UUID
 from sqlalchemy.orm import Session
-from app.schemas import ETF, ETFScore
+from app.schemas import ETFScore
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot, allocation_diversity
 from app.services.fx_service import get_latest_rate
-from app.services.etf_history import get_etf_version, get_fund_size_snapshot, latest_etf_query
+from app.services.etf_history import (
+    ETFMetadataRecord,
+    get_etf_version,
+    get_fund_size_snapshot,
+    list_etf_versions,
+)
 
 # ---------------------------------------------------------------------------
 # Scoring configuration
@@ -51,7 +56,7 @@ SCORE_RANGES = {
 # ---------------------------------------------------------------------------
 # Raw metric computation for a single ETF
 # ---------------------------------------------------------------------------
-def _compute_raw_metrics(db: Session, etf: ETF, valid_date=None) -> Optional[Dict]:
+def _compute_raw_metrics(db: Session, etf: ETFMetadataRecord, valid_date=None) -> Optional[Dict]:
     """
     Compute the 6 TrueETF Quality Score metrics from existing DB tables.
     Returns None if the asset class doesn't support equity-style holdings analytics.
@@ -124,7 +129,7 @@ def _absolute_score(metric: str, value: float) -> float:
 # ---------------------------------------------------------------------------
 # Score a single ETF (no caching — always recomputes from raw data)
 # ---------------------------------------------------------------------------
-def _score_one_etf(db: Session, etf: ETF, valid_date=None) -> Dict:
+def _score_one_etf(db: Session, etf: ETFMetadataRecord, valid_date=None) -> Dict:
     raw = _compute_raw_metrics(db, etf, valid_date)
     if raw is None:
         return {
@@ -186,10 +191,7 @@ def compute_trueetf_scores(
     "Recalculate All Scores" action) or no cache entry exists yet for an ETF.
     Returns list sorted by score descending (None scores last).
     """
-    query = latest_etf_query(db, valid_date)
-    if etf_ids is not None:
-        query = query.filter(ETF.identity_id.in_(etf_ids))
-    etfs = query.order_by(ETF.isin).all()
+    etfs = list_etf_versions(db, valid_date, identity_ids=etf_ids)
 
     cached_by_id = {}
     if not force_recalculate and etfs:

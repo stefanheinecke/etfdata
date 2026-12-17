@@ -13,7 +13,7 @@
 ✅ **Completely Rewritten**
 - Replaced buggy `yf.download(isin)` with `yf.Ticker(isin).history()`
 - Removed all deprecated helper functions:
-  - `_lookup_ticker_by_eodhd_isin()` - No longer needed
+  - Legacy external-provider ISIN lookup - No longer needed
   - `_lookup_ticker_by_isin()` - Didn't work (ISINs ≠ tickers via suffix)
   - `_lookup_ticker_by_name()` - Removed
   - `_fetch_yfinance_prices()` - Old buggy implementation removed
@@ -81,10 +81,9 @@ Pushed to: https://github.com/stefanheinecke/etfdata.git main branch
 Use the Admin panel or API:
 ```bash
 # Via Frontend
-1. Navigate to Admin > ETF Import
+1. Navigate to the Admin factsheet import
 2. Upload a PDF factsheet containing LU0136234068
-3. In the metadata form, leave "EODHD Symbol" empty
-4. Submit import
+3. Submit the extracted metadata and holdings
 5. Check success box for: "📈 Prices Fetched: XXXX from yfinance (LU0136234068)"
 
 # Via API (see test_yfinance_import.py)
@@ -93,7 +92,6 @@ Headers: X-Admin-Secret: <your_secret>
 Body: {
   "metadata": {"isin": "LU0136234068", ...},
   "holdings": [...],
-  "eodhd_symbol": null  # Force yfinance fallback
 }
 ```
 
@@ -158,5 +156,5 @@ Watch logs for:
 ✅ Production-blocking threading error eliminated by replacing `yf.download(isin)` with `yf.Ticker(isin).history()`
 ✅ Deprecated lookup functions removed, code simplified
 ✅ Thread-safe implementation with comprehensive logging
-✅ Backward compatible: EODHD still takes priority if symbol provided
+✅ Price history is fetched through yfinance
 ✅ Ready for testing with LU0136234068 and other ISINs

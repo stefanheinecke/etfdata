@@ -97,12 +97,10 @@ def main(argv=None):
     os.environ.setdefault("PGCONNECT_TIMEOUT", "10")
     try:
         from app.db.database import SessionLocal
-        from app.schemas import ETF
-        from app.services.etf_history import latest_etf_query
+        from app.services.etf_history import list_etf_versions
 
         with SessionLocal() as db:
-            available = {isin for isin, provider in latest_etf_query(db).with_entities(ETF.isin, ETF.provider).all()
-                         if (provider or "").strip().casefold() == "ishares"}
+            available = {item.isin for item in list_etf_versions(db, provider_contains="ishares")}
     except Exception as exc:
         print(f"Database preflight failed ({type(exc).__name__}); no imports started. Check connection and schema.", file=sys.stderr)
         return 1

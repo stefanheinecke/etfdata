@@ -167,11 +167,10 @@ def import_prices_ishares_endpoint(
 ):
     """Fetch the full since-inception daily NAV history for an ETF straight from
     its iShares product page (astra/smi_reconstruction.py fetch_ishares_nav_history)
-    and upsert it into the Performance table. Unlike EODHD/yfinance, this needs
+    and upsert it into the Performance table. Unlike generic ticker providers, this needs
     no ticker/exchange resolution — only the ISIN — and iShares embeds the
     complete history in the page, not just a recent window.
     The ETF must already exist; only its Performance rows are affected."""
-    from app.schemas import ETF
     from app.services.price_fetcher_ishares import fetch_prices_ishares
 
     etf_isin = isin.strip().upper()
@@ -193,26 +192,24 @@ def import_prices_ishares_bulk_endpoint(
 ):
     """Start an async bulk NAV-history import across many ETFs (see
     /admin/import-prices-ishares for the single-ISIN version). Returns a
-    job_id immediately; poll GET /admin/refresh-prices/status/{job_id} (same
-    job store/shape as the yfinance/EODHD refresh job) for live progress.
+    job_id immediately; poll GET /admin/import-prices-ishares/bulk/status/{job_id}
+    for live progress.
 
     Defaults to every ETF whose provider is iShares — this only works for
     iShares-branded products. Pass isins= (comma-separated) to restrict to a
     specific subset instead. only_missing=true (default) skips ETFs that
     already have at least one Performance row, so re-running the job is cheap;
     pass only_missing=false to force a full re-fetch for every matched ETF."""
-    from app.schemas import ETF, Performance
-    from app.services.etf_history import latest_etf_query, get_etf_version
+    from app.schemas import Performance
+    from app.services.etf_history import get_etf_version, list_etf_versions
 
     db = SessionLocal()
     try:
-        query = latest_etf_query(db)
         if isins:
             isin_list = [i.strip().upper() for i in isins.split(",") if i.strip()]
-            query = query.filter(ETF.isin.in_(isin_list))
+            etfs = list_etf_versions(db, isins=isin_list)
         else:
-            query = query.filter(ETF.provider.ilike("ishares"))
-        etfs = query.order_by(ETF.isin).all()
+            etfs = list_etf_versions(db, provider_contains="ishares")
 
         if only_missing and etfs:
             have_prices = {row[0] for row in db.query(Performance.etf_id).filter(
@@ -262,51 +259,7 @@ def import_prices_ishares_bulk_endpoint(
     return {"job_id": job_id, "total": len(etf_ids)}
 
 
-@router.post("/refresh-prices")
-def refresh_prices_endpoint(_: None = Depends(verify_admin_secret)):
-    """
-    Start an async price refresh job. Returns a job_id immediately.
-    Poll GET /admin/refresh-prices/status/{job_id} for live progress.
-    """
-    from app.services.ishares_import import refresh_daily_prices
-
-    job_id = str(uuid4())
-    _refresh_jobs[job_id] = {
-        "status": "running",
-        "done": 0,
-        "total": 0,
-        "current_ticker": "",
-        "total_rows_upserted": 0,
-        "etfs": [],
-        "errors": [],
-    }
-
-    def _run():
-        db = SessionLocal()
-        try:
-            def _progress(done: int, total: int, ticker: str):
-                _refresh_jobs[job_id].update({"done": done, "total": total, "current_ticker": ticker})
-
-            result = refresh_daily_prices(db, progress_cb=_progress)
-            _refresh_jobs[job_id].update({
-                "status": "done",
-                "done": result.get("total_etfs", 0),
-                "total": result.get("total_etfs", 0),
-                "current_ticker": "",
-                "total_rows_upserted": result["total_rows_upserted"],
-                "etfs": result["etfs"],
-                "errors": result["errors"],
-            })
-        except Exception as exc:
-            _refresh_jobs[job_id].update({"status": "error", "errors": [str(exc)]})
-        finally:
-            db.close()
-
-    threading.Thread(target=_run, daemon=True).start()
-    return {"job_id": job_id}
-
-
-@router.get("/refresh-prices/status/{job_id}")
+@router.get("/import-prices-ishares/bulk/status/{job_id}")
 def refresh_prices_status(job_id: str, _: None = Depends(verify_admin_secret)):
     """Poll for progress of a running or completed refresh job."""
     job = _refresh_jobs.get(job_id)
@@ -349,241 +302,6 @@ def recalculate_scores_endpoint(
         "available": len(available),
         "unavailable": len(results) - len(available),
     }
-
-
-@router.post("/backfill-eodhd-symbols")
-def backfill_eodhd_symbols(
-    db: Session = Depends(get_db),
-    _: None = Depends(verify_admin_secret),
-):
-    """
-    One-time migration: populate etf.listings['eodhd_symbol'] for ETFs that were
-    imported before this field was tracked. Derives the symbol from the ETF ticker
-    and the exchange suffix inferred from their price history currency.
-    After running this, 'Refresh Prices' will use EODHD for all ETFs.
-    """
-    from app.schemas import ETF as ETFModel
-    import os, requests as req_lib
-
-    token = os.getenv("EODHD_TOKEN")
-    if not token:
-        raise HTTPException(status_code=503, detail="EODHD_TOKEN not set — cannot verify symbols.")
-
-    etfs = db.query(ETFModel).order_by(ETFModel.isin).all()
-    updated = []
-    skipped = []
-
-    for etf in etfs:
-        # Already has a symbol stored
-        if etf.listings and etf.listings.get("eodhd_symbol"):
-            skipped.append({"isin": etf.isin, "reason": "already set",
-                            "eodhd_symbol": etf.listings["eodhd_symbol"]})
-            continue
-
-        # Try to derive from catalogue yfinance symbol - use ISIN if available
-        candidate = None
-        if etf.listings and etf.listings.get("eodhd_symbol"):
-            candidate = etf.listings["eodhd_symbol"]
-        else:
-            # Guess based on currency: USD→.US, EUR→.AS, GBP→.LSE (best effort)
-            # Without ticker, we use ISIN-based logic or currency hints
-            suffix = {"USD": ".US", "GBP": ".LSE", "EUR": ".AS"}.get(etf.currency or "", ".AS")
-            # Use provider name + ISIN for better matching
-            if etf.provider:
-                candidate = f"{etf.provider}_{etf.isin}{suffix}"
-            else:
-                candidate = f"{etf.isin}{suffix}"
-
-        # Verify the candidate actually returns data from EODHD
-        try:
-            resp = req_lib.get(
-                f"https://eodhd.com/api/eod/{candidate}",
-                params={"api_token": token, "fmt": "json", "from": "2026-01-01",
-                        "to": "2026-01-31", "period": "d"},
-                timeout=15,
-            )
-            if resp.status_code == 200 and resp.json():
-                etf.listings = {**(etf.listings or {}), "eodhd_symbol": candidate}
-                db.commit()
-                updated.append({"isin": etf.isin, "eodhd_symbol": candidate})
-            else:
-                skipped.append({"isin": etf.isin, "reason": f"HTTP {resp.status_code} or empty",
-                                "candidate": candidate})
-        except Exception as exc:
-            skipped.append({"isin": etf.isin, "reason": str(exc), "candidate": candidate})
-
-    return {"updated": updated, "skipped": skipped}
-
-
-@router.post("/preview-import")
-def preview_import_endpoint(
-    symbol: str,
-    isin: Optional[str] = None,
-    name: Optional[str] = None,
-    ter: Optional[float] = None,
-    csv_file: Optional[UploadFile] = File(None),
-    db: Session = Depends(get_db),
-    _: None = Depends(verify_admin_secret),
-):
-    """
-    Preview an ETF import without committing to database.
-    Fetches metadata, prices (1-2 years), and calculates performance metrics.
-    
-    Returns: {
-        metadata: {name, isin, ter, currency, provider, domicile, fund_size},
-        metrics: {total_return, ytd_return, volatility, sharpe_ratio, max_drawdown, ...},
-        prices: [{date, close_price}, ...],  # Last 1-2 years, sampled for charting
-        holdings_preview: {count, ...},
-        message: "Ready to import"
-    }
-    """
-    from app.services.etf_import_service import (
-        _eodhd_token, _fetch_eodhd_meta, _fetch_eodhd_isin, 
-        _fetch_eodhd_currency, _upload_performance, upsert_eodhd_prices
-    )
-    from app.services.performance_calculator import calculate_metrics, get_price_points_for_chart
-    from app.schemas import Performance
-    
-    logs: list = []
-    symbol = symbol.strip().upper()
-    ticker = symbol.split(".")[0]
-    
-    try:
-        # ---- Metadata ----
-        logs.append(f"Preview: fetching metadata for {symbol}...")
-        token = _eodhd_token()
-        eodhd_meta = {}
-        if token:
-            eodhd_meta = _fetch_eodhd_meta(symbol, token, logs)
-            if not eodhd_meta or not eodhd_meta.get("name"):
-                # Try fallback exchanges
-                fallback_exchanges = ["LSE", "XETRA", "MI", "PA", "AS"]
-                for fb_exch in fallback_exchanges:
-                    fb_sym = f"{ticker}.{fb_exch}"
-                    eodhd_meta = _fetch_eodhd_meta(fb_sym, token, logs)
-                    if eodhd_meta and eodhd_meta.get("name"):
-                        break
-        
-        # Apply overrides
-        isin_final = (isin or eodhd_meta.get("isin") or "").strip().upper() or None
-        name_final = name or eodhd_meta.get("name") or ticker
-        ter_final = ter if ter is not None else eodhd_meta.get("ter")
-        currency_final = eodhd_meta.get("currency") or "USD"
-        
-        metadata = {
-            "name": name_final,
-            "isin": isin_final,
-            "ter": ter_final,
-            "currency": currency_final,
-            "provider": eodhd_meta.get("provider"),
-            "domicile": eodhd_meta.get("domicile"),
-            "fund_size": eodhd_meta.get("fund_size"),
-            "benchmark": eodhd_meta.get("benchmark"),
-            "dividend_policy": eodhd_meta.get("dividend_policy"),
-        }
-        
-        # ---- Fetch Last 2 Years of Prices ----
-        logs.append(f"Fetching price history...")
-        price_data = []
-        if token:
-            try:
-                import requests
-                from datetime import date, timedelta
-                
-                to_date = date.today()
-                from_date = to_date - timedelta(days=730)  # ~2 years
-                
-                resp = requests.get(
-                    f"https://eodhd.com/api/eod/{symbol}",
-                    params={
-                        "api_token": token,
-                        "fmt": "json",
-                        "from": from_date.isoformat(),
-                        "to": to_date.isoformat(),
-                        "period": "d"
-                    },
-                    timeout=60,
-                )
-                
-                if resp.status_code == 200:
-                    rows = resp.json()
-                    for row in rows:
-                        close = float(row.get("adjusted_close") or row.get("close") or 0)
-                        if close > 0:
-                            price_data.append({
-                                "date": row["date"],
-                                "close_price": round(close, 4),
-                            })
-                    logs.append(f"Fetched {len(price_data)} price records")
-                else:
-                    logs.append(f"Price fetch failed: HTTP {resp.status_code}")
-            except Exception as e:
-                logs.append(f"Price fetch error: {e}")
-        
-        # ---- Calculate Metrics ----
-        metrics = {}
-        if price_data:
-            metrics = calculate_metrics(price_data)
-            logs.append(f"Calculated metrics from {metrics['price_count']} prices")
-        else:
-            logs.append("No price data available for metrics")
-        
-        # ---- Holdings Preview ----
-        holdings_preview = {
-            "count": len(eodhd_meta.get("holdings", [])),
-            "sample": [
-                {
-                    "name": h["name"],
-                    "weight": h["weight"],
-                    "sector": h.get("sector", "—"),
-                }
-                for h in eodhd_meta.get("holdings", [])[:5]
-            ] if eodhd_meta.get("holdings") else []
-        }
-        
-        # ---- Chart Data (sampled for frontend) ----
-        chart_data = get_price_points_for_chart(price_data, max_points=250)
-        
-        return {
-            "status": "ok",
-            "metadata": metadata,
-            "metrics": metrics,
-            "prices": chart_data,
-            "holdings_preview": holdings_preview,
-            "logs": logs,
-            "ready_to_import": isin_final is not None and len(price_data) > 10,
-            "message": "Preview complete. Ready to import." if len(price_data) > 10 else "Warning: Limited price data"
-        }
-    
-    except Exception as exc:
-        logs.append(f"Preview failed: {exc}")
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
-@router.post("/import-etf")
-def import_etf_endpoint(
-    symbol: str,
-    isin: Optional[str] = None,
-    name: Optional[str] = None,
-    ter: Optional[float] = None,
-    valid_date: Optional[date_type] = None,
-    csv_file: Optional[UploadFile] = File(None),
-    db: Session = Depends(get_db),
-    _: None = Depends(verify_admin_secret),
-):
-    """Register or update an ETF by EODHD symbol (e.g. 'EIMI.SW', 'SWDA.LSE').
-    All metadata is fetched from EODHD. Provide isin only if EODHD does not return it."""
-    from app.services.etf_import_service import import_etf
-    csv_bytes = csv_file.file.read() if csv_file else None
-    logs: list = []
-    try:
-        result = import_etf(symbol, csv_bytes, db, logs, isin_override=isin, name_override=name,
-                    ter_override=ter, valid_date=valid_date)
-        return {"status": "ok", "logs": logs, **result}
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Unexpected error: {exc}")
 
 
 @router.post("/init-db")
@@ -716,8 +434,10 @@ def delete_etf_by_isin(
 ):
     """Delete an ETF by ISIN and all its holdings, allocations, and performance data."""
     from app.schemas import ETFIdentity
+    from app.services.etf_history import resolve_identity_id
     isin_upper = isin.strip().upper()
-    identity = db.query(ETFIdentity).filter(ETFIdentity.isin == isin_upper).first()
+    identity_id = resolve_identity_id(db, isin_upper)
+    identity = db.query(ETFIdentity).filter(ETFIdentity.id == identity_id).first() if identity_id else None
     if not identity:
         raise HTTPException(status_code=404, detail=f"ETF with ISIN {isin_upper} not found")
     
@@ -736,27 +456,31 @@ def update_etf_metadata(
 ):
     """Update ETF metadata fields. Only provided fields are changed."""
     from decimal import Decimal
-    from app.services.etf_history import create_or_get_etf_version, get_etf, get_fund_size_snapshot, upsert_fund_size
+    from app.services.etf_history import (
+        create_or_get_etf_version,
+        get_etf,
+        get_fund_size_snapshot,
+        upsert_fund_size,
+    )
     current = get_etf(db, str(etf_id))
     if not current:
         raise HTTPException(status_code=404, detail="ETF not found")
     valid_date = body.valid_date or date_type.today()
-    etf, _ = create_or_get_etf_version(db, current.isin, valid_date)
-    for field, value in body.dict(exclude_none=True, exclude={"valid_date", "fund_size", "fund_size_currency"}).items():
-        if field == "ter" and value is not None:
-            setattr(etf, field, Decimal(str(value)))
-        elif field == "isin" and value:
-            setattr(etf, field, value.strip().upper() or None)
-        elif field == "domicile" and value:
-            setattr(etf, field, value.strip().upper()[:2])
-        elif field == "currency" and value:
-            setattr(etf, field, value.strip().upper()[:3])
-        else:
-            setattr(etf, field, value or None)
+    updates = body.dict(exclude_none=True, exclude={"valid_date", "fund_size", "fund_size_currency"})
+    if "name" in updates:
+        updates["share_class_name"] = updates.pop("name")
+    if updates.get("ter") is not None:
+        updates["ter"] = Decimal(str(updates["ter"]))
+    if updates.get("isin"):
+        updates["isin"] = updates["isin"].strip().upper()
+    if updates.get("domicile"):
+        updates["domicile"] = updates["domicile"].strip().upper()[:2]
+    if updates.get("currency"):
+        updates["currency"] = updates["currency"].strip().upper()[:3]
+    etf, _ = create_or_get_etf_version(db, current.isin, valid_date, updates)
     upsert_fund_size(db, etf.identity_id, body.fund_size, valid_date, body.fund_size_currency)
     fund_size = get_fund_size_snapshot(db, etf.identity_id, valid_date)
     db.commit()
-    db.refresh(etf)
     return {
         "id": str(etf.identity_id), "valid_date": etf.valid_date.isoformat(), "name": etf.name,
         "isin": etf.isin, "ter": float(etf.ter) if etf.ter else None,
@@ -773,22 +497,25 @@ def list_etf_funds(
     db: Session = Depends(get_db),
     _: None = Depends(verify_admin_secret),
 ):
-    from app.schemas import ETFIdentity, ETFFund, ETFShareClass
+    from app.schemas import ETFFund, ETFShareClass
+    from app.services.etf_history import get_fund_version, get_identifier
 
-    funds = db.query(ETFFund).order_by(ETFFund.name, ETFFund.id).all()
+    funds = db.query(ETFFund).order_by(ETFFund.id).all()
     result = []
     for fund in funds:
+        version = get_fund_version(db, fund.id)
         classes = db.query(ETFShareClass).filter_by(fund_id=fund.id).all()
-        identities = db.query(ETFIdentity).filter(
-            ETFIdentity.id.in_([item.identity_id for item in classes])
-        ).all() if classes else []
         result.append({
             "id": str(fund.id),
-            "name": fund.name,
-            "provider": fund.provider,
-            "base_currency": fund.base_currency,
+            "name": version.name if version else None,
+            "provider": version.provider if version else None,
+            "base_currency": version.base_currency if version else None,
             "share_classes_complete": fund.share_classes_complete,
-            "share_class_isins": sorted(identity.isin for identity in identities),
+            "share_class_isins": sorted(
+                identifier.identifier_value
+                for item in classes
+                if (identifier := get_identifier(db, item.identity_id)) is not None
+            ),
         })
     return result
 
@@ -801,21 +528,26 @@ def update_etf_fund(
     _: None = Depends(verify_admin_secret),
 ):
     from app.schemas import ETFFund
+    from app.services.etf_history import get_fund_version, upsert_fund_version
 
     fund = db.query(ETFFund).filter_by(id=fund_id).first()
     if fund is None:
         raise HTTPException(status_code=404, detail="Fund not found")
+    values = {}
     if body.name is not None:
-        fund.name = body.name.strip()[:255]
+        values["name"] = body.name.strip()[:255]
     if body.base_currency is not None:
-        fund.base_currency = body.base_currency.strip().upper()[:3] or None
+        values["base_currency"] = body.base_currency.strip().upper()[:3] or None
+    if values:
+        upsert_fund_version(db, fund_id, date_type.today(), values)
     if body.share_classes_complete is not None:
         fund.share_classes_complete = body.share_classes_complete
+    version = get_fund_version(db, fund_id)
     db.commit()
     return {
         "id": str(fund.id),
-        "name": fund.name,
-        "base_currency": fund.base_currency,
+        "name": version.name if version else None,
+        "base_currency": version.base_currency if version else None,
         "share_classes_complete": fund.share_classes_complete,
     }
 
@@ -827,7 +559,11 @@ def update_share_class_mapping(
     db: Session = Depends(get_db),
     _: None = Depends(verify_admin_secret),
 ):
-    from app.services.etf_history import assign_share_class_to_fund, resolve_identity_id
+    from app.services.etf_history import (
+        assign_share_class_to_fund,
+        get_share_class_version,
+        resolve_identity_id,
+    )
 
     identity_id = resolve_identity_id(db, isin)
     if identity_id is None:
@@ -842,12 +578,13 @@ def update_share_class_mapping(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     db.commit()
+    version = get_share_class_version(db, identity_id)
     return {
         "isin": isin.strip().upper(),
         "fund_id": str(share_class.fund_id),
-        "currency": share_class.currency,
-        "dividend_policy": share_class.dividend_policy,
-        "hedged": share_class.hedged,
+        "currency": version.currency if version else None,
+        "dividend_policy": version.dividend_policy if version else None,
+        "hedged": version.hedged if version else None,
     }
 
 
@@ -966,7 +703,6 @@ class ETFImportRequest(BaseModel):
     holdings: List[dict]
     date: Optional[date_type] = None
     valid_date: Optional[date_type] = None
-    eodhd_symbol: Optional[str] = None  # Optional: for fetching historical prices
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -1040,12 +776,12 @@ async def import_etf_data(
 ):
     """Import extracted ETF data into the database.
     
-    If eodhd_symbol is provided, also fetches historical prices from EODHD.
+    Fetches historical prices from yfinance after importing metadata and holdings.
     """
     from decimal import Decimal
-    from app.schemas import ETF, Holding, Allocation
+    from app.schemas import Holding, Allocation
     from datetime import date as date_type
-    from app.services.etf_import_service import upsert_eodhd_prices, _eodhd_token, _fetch_eodhd_currency
+    from app.services.price_fetcher_yfinance import fetch_prices_yfinance
     from app.services.etf_history import create_or_get_etf_version, upsert_fund_size
     
     isin = (request.metadata.get('isin') or '').strip().upper()
@@ -1060,11 +796,13 @@ async def import_etf_data(
         domicile = request.metadata.get('domicile')
         etf, created = create_or_get_etf_version(db, isin, valid_date, {
             "name": request.metadata.get('name', isin),
+            "fund_name": request.metadata.get('name', isin),
             "provider": request.metadata.get('provider'),
             "domicile": domicile.strip().upper()[:2] if domicile else None,
             "ter": Decimal(str(request.metadata.get('ter', 0))) if request.metadata.get('ter') else None,
             "benchmark": request.metadata.get('benchmark'),
             "currency": request.metadata.get('currency', 'USD'),
+            "fund_currency": request.metadata.get('fund_currency') or request.metadata.get('currency', 'USD'),
             "replication_method": request.metadata.get('replication_method'),
             "dividend_policy": request.metadata.get('dividend_policy'),
         })
@@ -1145,65 +883,29 @@ async def import_etf_data(
                 db.add(Allocation(etf_id=etf.identity_id, date=holding_date, type="currency", bucket=currency, weight=pct))
         
         db.commit()
-        db.refresh(etf)
-        
-        # Fetch prices: try EODHD first (if symbol provided), then fall back to yfinance
         price_count = 0
         price_source = None
         price_error = None
-        
-        if request.eodhd_symbol:
-            # Try EODHD first
-            try:
-                token = _eodhd_token()
-                if not token:
-                    price_error = "EODHD_TOKEN not set, trying yfinance..."
-                else:
-                    # Detect currency for this specific listing
-                    actual_currency = _fetch_eodhd_currency(request.eodhd_symbol, token, []) or etf.currency or "USD"
-                    price_count = upsert_eodhd_prices(
-                        etf_id=etf.identity_id,
-                        eodhd_symbol=request.eodhd_symbol.strip().upper(),
-                        token=token,
-                        db=db,
-                        from_date="2000-01-01",
-                        currency=actual_currency,
+        try:
+            result = fetch_prices_yfinance(
+                etf_id=etf.identity_id,
+                isin=etf.isin,
+                etf_name=etf.name,
+                db=db,
+                from_date="2000-01-01",
+            )
+            if result["success"]:
+                price_count = result["price_count"]
+                price_source = f"yfinance ({result['ticker']})"
+                if result.get("currency") and result["currency"] != etf.currency:
+                    create_or_get_etf_version(
+                        db, etf.isin, valid_date, {"currency": result["currency"]}
                     )
                     db.commit()
-                    price_source = "EODHD"
-            except Exception as e:
-                price_error = f"EODHD failed ({str(e)}), trying yfinance..."
-        
-        # Fall back to yfinance if EODHD not used or failed
-        if price_count == 0:
-            try:
-                from app.services.price_fetcher_yfinance import fetch_prices_yfinance
-                result = fetch_prices_yfinance(
-                    etf_id=etf.identity_id,
-                    isin=etf.isin,
-                    etf_name=etf.name,
-                    db=db,
-                    from_date="2000-01-01",
-                )
-                if result["success"]:
-                    price_count = result["price_count"]
-                    price_source = f"yfinance ({result['ticker']})"
-                    price_error = None
-                    # Correct the ETF currency from the actual trading currency
-                    if result.get("currency") and result["currency"] != etf.currency:
-                        print(f"Updating ETF currency: {etf.currency} -> {result['currency']}")
-                        etf.currency = result["currency"]
-                        db.commit()
-                else:
-                    if not price_error:
-                        price_error = result["message"]
-                    else:
-                        price_error += f"; yfinance: {result['message']}"
-            except Exception as e:
-                if not price_error:
-                    price_error = f"yfinance error: {str(e)}"
-                else:
-                    price_error += f"; yfinance error: {str(e)}"
+            else:
+                price_error = result["message"]
+        except Exception as e:
+            price_error = f"yfinance error: {str(e)}"
         
         return {
             "status": "success",

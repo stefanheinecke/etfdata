@@ -42,7 +42,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-from app.schemas import ETF, Performance
+from app.schemas import Performance
+from app.services.etf_history import ETFMetadataRecord
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +128,7 @@ def _fetch_yf_meta(yf_symbol: str) -> dict:
         return {}
 
 
-def _upload_performance(etf: ETF, ticker_obj, currency: str, db) -> int:
+def _upload_performance(etf: ETFMetadataRecord, ticker_obj, currency: str, db) -> int:
     """Fetch 1Y of daily close prices and upsert into the performance table."""
     hist = ticker_obj.history(period="1y")
     if hist is None or hist.empty:
@@ -258,25 +259,18 @@ def main() -> None:
             db, args.isin, args.valid_date,
             values={
                 "name": name[:255],
+                "fund_name": name[:255],
                 "provider": args.provider,
                 "domicile": args.domicile.strip().upper(),
                 "ter": Decimal(str(ter)) if ter is not None else None,
                 "benchmark": benchmark,
                 "currency": currency[:3].upper(),
+                "fund_currency": currency[:3].upper(),
+                "data_source": "yfinance",
             },
         )
-        etf.name = name[:255]
-        etf.provider = args.provider
-        etf.domicile = args.domicile.strip().upper()
-        if ter is not None:
-            etf.ter = Decimal(str(ter))
-        if benchmark:
-            etf.benchmark = benchmark
-        if currency:
-            etf.currency = currency[:3].upper()
-        upsert_fund_size(db, etf.identity_id, fund_size, args.valid_date)
+        upsert_fund_size(db, etf.identity_id, fund_size, args.valid_date, currency[:3].upper())
         db.commit()
-        db.refresh(etf)
         action = "Created" if created else "Updated"
         print(f"\n{action} ETF version: {etf.name} (ISIN {etf.isin}, valid {etf.valid_date}), id={etf.identity_id}")
 

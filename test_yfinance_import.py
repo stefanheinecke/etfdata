@@ -48,7 +48,6 @@ def test_etf_import():
             },
         ],
         "date": date_type.today().isoformat(),
-        "eodhd_symbol": None,  # Test fallback to yfinance
     }
     
     print("[TEST] Importing ETF LU0136234068...")

@@ -7,66 +7,82 @@ from sqlalchemy.orm import relationship
 
 Base = declarative_base()
 
-class ETF(Base):
-    __tablename__ = "etfs"
-
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    identity_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), nullable=False, index=True)
-    valid_date = Column(Date, nullable=False, default=date.today, server_default=text("CURRENT_DATE"))
-    isin = Column(String(12), nullable=False, index=True)
-    name = Column(String(255), nullable=False)
-    provider = Column(String(50), nullable=True, index=True)
-    domicile = Column(String(2), nullable=True)
-    ter = Column(Numeric(5, 3))
-    benchmark = Column(String(255))
-    currency = Column(String(3), nullable=True)
-    dividend_policy = Column(String(20))  # "Accumulating" | "Distributing"
-    hedged = Column(Boolean, nullable=True)
-    replication_method = Column(String(50))  # "Physical (Full replication)" | "Physical (Sampling)" | "Synthetic"
-    asset_class = Column(String(50))  # "Equities" | "Bonds" | "Real Estate" | "Commodities" | "Precious Metals" | ...
-    sfdr_classification = Column(String(10))  # "Art.6" | "Art.8" | "Art.9"
-    inception_date = Column(Date)
-    wkn = Column(String(20))
-    num_constituents = Column(Integer)
-    data_source = Column(String(50))  # provenance of the metadata, e.g. "UBS", "iShares", "EODHD", "PDF"
-    listings = Column(JSON)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-
-    identity = relationship("ETFIdentity", back_populates="versions")
-
-    __table_args__ = (
-        UniqueConstraint("identity_id", "valid_date", name="idx_etfs_identity_valid_date"),
-    )
-
-
 class ETFIdentity(Base):
     __tablename__ = "etf_identities"
 
     id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    isin = Column(String(12), unique=True, nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    versions = relationship("ETF", back_populates="identity", cascade="all, delete-orphan")
+    identifiers = relationship("ETFIdentifier", back_populates="identity", cascade="all, delete-orphan")
     holdings = relationship("Holding", back_populates="etf", cascade="all, delete-orphan")
     allocations = relationship("Allocation", back_populates="etf", cascade="all, delete-orphan")
     performance = relationship("Performance", back_populates="etf", cascade="all, delete-orphan")
-    fund_sizes = relationship("FundSize", back_populates="etf", cascade="all, delete-orphan")
     share_class = relationship("ETFShareClass", back_populates="identity", uselist=False, cascade="all, delete-orphan")
+
+
+class ETFIdentifier(Base):
+    __tablename__ = "etf_identifiers"
+
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    identity_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), nullable=False, index=True)
+    identifier_type = Column(String(20), nullable=False)
+    identifier_value = Column(String(50), nullable=False)
+    valid_from = Column(Date, nullable=False)
+    valid_to = Column(Date)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    identity = relationship("ETFIdentity", back_populates="identifiers")
+
+    __table_args__ = (
+        UniqueConstraint("identity_id", "identifier_type", "valid_from", name="uq_etf_identifiers_identity_type_from"),
+        Index(
+            "uq_etf_identifiers_active_value",
+            "identifier_type",
+            "identifier_value",
+            unique=True,
+            postgresql_where=text("valid_to IS NULL"),
+            sqlite_where=text("valid_to IS NULL"),
+        ),
+    )
 
 
 class ETFFund(Base):
     __tablename__ = "etf_funds"
 
     id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    name = Column(String(255), nullable=False)
-    provider = Column(String(50), nullable=True)
-    base_currency = Column(String(3), nullable=True)
     share_classes_complete = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
     created_at = Column(DateTime, default=datetime.utcnow)
 
     share_classes = relationship("ETFShareClass", back_populates="fund")
-    fund_sizes = relationship("FundSize", back_populates="fund", cascade="all, delete-orphan")
+    versions = relationship("ETFFundVersion", back_populates="fund", cascade="all, delete-orphan")
+    fund_size_snapshots = relationship("FundSizeSnapshot", back_populates="fund", cascade="all, delete-orphan")
+
+
+class ETFFundVersion(Base):
+    __tablename__ = "etf_fund_versions"
+
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    fund_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_funds.id", ondelete="CASCADE"), nullable=False, index=True)
+    valid_from = Column(Date, nullable=False)
+    valid_to = Column(Date)
+    name = Column(String(255), nullable=False)
+    provider = Column(String(50))
+    base_currency = Column(String(3))
+    domicile = Column(String(2))
+    benchmark = Column(String(255))
+    replication_method = Column(String(50))
+    asset_class = Column(String(50))
+    sfdr_classification = Column(String(10))
+    inception_date = Column(Date)
+    num_constituents = Column(Integer)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    fund = relationship("ETFFund", back_populates="versions")
+
+    __table_args__ = (
+        UniqueConstraint("fund_id", "valid_from", name="uq_etf_fund_versions_fund_from"),
+        Index("ix_etf_fund_versions_validity", "fund_id", "valid_from", "valid_to"),
+    )
 
 
 class ETFShareClass(Base):
@@ -74,14 +90,37 @@ class ETFShareClass(Base):
 
     identity_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), primary_key=True)
     fund_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_funds.id", ondelete="CASCADE"), nullable=False, index=True)
-    currency = Column(String(3), nullable=True)
-    dividend_policy = Column(String(20), nullable=True)
-    hedged = Column(Boolean, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     identity = relationship("ETFIdentity", back_populates="share_class")
     fund = relationship("ETFFund", back_populates="share_classes")
+    versions = relationship("ETFShareClassVersion", back_populates="share_class", cascade="all, delete-orphan")
     snapshots = relationship("ShareClassSnapshot", back_populates="share_class", cascade="all, delete-orphan")
+
+
+class ETFShareClassVersion(Base):
+    __tablename__ = "etf_share_class_versions"
+
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    share_class_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_share_classes.identity_id", ondelete="CASCADE"), nullable=False, index=True)
+    valid_from = Column(Date, nullable=False)
+    valid_to = Column(Date)
+    name = Column(String(255))
+    currency = Column(String(3))
+    dividend_policy = Column(String(20))
+    hedged = Column(Boolean)
+    ter = Column(Numeric(5, 3))
+    wkn = Column(String(20))
+    data_source = Column(String(50))
+    listings = Column(JSON)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    share_class = relationship("ETFShareClass", back_populates="versions")
+
+    __table_args__ = (
+        UniqueConstraint("share_class_id", "valid_from", name="uq_etf_share_class_versions_class_from"),
+        Index("ix_etf_share_class_versions_validity", "share_class_id", "valid_from", "valid_to"),
+    )
 
 
 class ShareClassSnapshot(Base):
@@ -103,23 +142,20 @@ class ShareClassSnapshot(Base):
     )
 
 
-class FundSize(Base):
-    __tablename__ = "fund_sizes"
+class FundSizeSnapshot(Base):
+    __tablename__ = "fund_size_snapshots"
 
     id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()"))
-    fund_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_funds.id", ondelete="CASCADE"), nullable=True, index=True)
-    etf_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), nullable=True, index=True)
+    fund_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_funds.id", ondelete="CASCADE"), nullable=False, index=True)
     valid_date = Column(Date, nullable=False, default=date.today, server_default=text("CURRENT_DATE"))
     fund_size = Column(BigInteger)
-    currency = Column(String(3), nullable=True)
+    currency = Column(String(3), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    etf = relationship("ETFIdentity", back_populates="fund_sizes")
-    fund = relationship("ETFFund", back_populates="fund_sizes")
+    fund = relationship("ETFFund", back_populates="fund_size_snapshots")
 
     __table_args__ = (
-        UniqueConstraint("etf_id", "valid_date", name="idx_fund_sizes_etf_date"),
-        UniqueConstraint("fund_id", "valid_date", name="idx_fund_sizes_fund_date"),
+        UniqueConstraint("fund_id", "valid_date", name="uq_fund_size_snapshots_fund_date"),
     )
 
 class Holding(Base):

@@ -6,8 +6,8 @@ Sources:
     UBS  "UBS ETF Product Overview CH EN.xlsx"   (real .xlsx, header on row 5)
     iShares "iShares-Switzerland.xls"            (actually SpreadsheetML/XML, German-localized)
 
-Upserts into the `etfs` table by ISIN. Existing values are only filled in
-when currently empty — this script never overwrites data already populated
+Upserts temporal fund and share-class metadata by ISIN. Existing values are
+only filled in when currently empty — this script never overwrites data already populated
 by a more authoritative source (e.g. a parsed factsheet PDF). Conflicts are
 logged, not silently overwritten.
 
@@ -29,7 +29,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-from app.schemas import ETF, FundSize
+from app.schemas import FundSizeSnapshot
 from app.services.etf_history import create_or_get_etf_version, upsert_fund_size
 
 # ---------------------------------------------------------------------------
@@ -91,12 +91,12 @@ def _values_equal(a, b) -> bool:
     return str(a) == str(b)
 
 
-def _set_if_empty(etf: ETF, field: str, new_value, source_label: str, log: list):
+def _set_if_empty(etf, field: str, new_value, source_label: str, log: list, updates: dict, *, created=False):
     if new_value is None or new_value == "":
         return
-    current = getattr(etf, field)
+    current = None if created and field == "name" else getattr(etf, field, None)
     if current is None or current == "":
-        setattr(etf, field, new_value)
+        updates[field] = new_value
     elif not _values_equal(current, new_value):
         log.append(f"  [conflict] {etf.isin} {field}: keeping '{current}', {source_label} had '{new_value}'")
 
@@ -256,20 +256,32 @@ def upsert(db, rows: list[dict], source_label: str) -> dict:
             created += 1
         else:
             updated += 1
+        updates = {}
         for field in ("name", "provider", "domicile", "ter", "benchmark", "currency",
                       "dividend_policy", "replication_method", "asset_class", "sfdr_classification",
                       "inception_date", "wkn", "num_constituents"):
-            _set_if_empty(etf, field, row.get(field), source_label, log)
+            _set_if_empty(etf, field, row.get(field), source_label, log, updates, created=was_created)
+        _set_if_empty(
+            etf, "fund_currency", row.get("currency"), source_label, log, updates,
+            created=was_created,
+        )
+        _set_if_empty(etf, "data_source", source_label, source_label, log, updates)
+        if updates:
+            if "name" in updates:
+                updates["fund_name"] = updates["name"]
+            create_or_get_etf_version(db, etf.isin, etf.valid_date, updates)
         new_fund_size = row.get("fund_size")
-        existing_fund_size = db.query(FundSize).filter_by(
-            etf_id=etf.identity_id, valid_date=etf.valid_date
+        existing_fund_size = db.query(FundSizeSnapshot).filter_by(
+            fund_id=etf.fund_id, valid_date=etf.valid_date
         ).first()
         if new_fund_size is not None:
             if existing_fund_size is None:
-                upsert_fund_size(db, etf.identity_id, new_fund_size, etf.valid_date)
+                upsert_fund_size(
+                    db, etf.identity_id, new_fund_size, etf.valid_date,
+                    row.get("currency") or etf.fund_currency,
+                )
             elif not _values_equal(existing_fund_size.fund_size, new_fund_size):
                 log.append(f"  [conflict] {etf.isin} fund_size: keeping '{existing_fund_size.fund_size}', {source_label} had '{new_fund_size}'")
-        etf.data_source = source_label
     db.commit()
     return {"created": created, "updated": updated, "log": log}
 

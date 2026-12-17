@@ -11,7 +11,7 @@ from typing import Optional
 import requests as _req
 from sqlalchemy.orm import Session
 
-from app.schemas import ETF, FundSize, FXRate
+from app.schemas import ETFShareClassVersion, ETFFundVersion, FundSizeSnapshot, FXRate
 
 _FRANKFURTER_BASE = "https://api.frankfurter.dev/v2"
 DISPLAY_CURRENCY = "USD"
@@ -54,8 +54,12 @@ def refresh_all_fx_rates(db: Session, target_currency: str = DISPLAY_CURRENCY) -
     currencies = sorted({
         (c or "").strip().upper()[:3]
         for (c,) in (
-            db.query(ETF.currency).filter(ETF.currency.isnot(None)).distinct().all()
-            + db.query(FundSize.currency).filter(FundSize.currency.isnot(None)).distinct().all()
+            db.query(ETFShareClassVersion.currency)
+            .filter(ETFShareClassVersion.currency.isnot(None)).distinct().all()
+            + db.query(ETFFundVersion.base_currency)
+            .filter(ETFFundVersion.base_currency.isnot(None)).distinct().all()
+            + db.query(FundSizeSnapshot.currency)
+            .filter(FundSizeSnapshot.currency.isnot(None)).distinct().all()
         )
         if c
     })

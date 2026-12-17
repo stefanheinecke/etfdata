@@ -12,11 +12,11 @@ import os
 from datetime import datetime
 from typing import Optional, Dict
 from sqlalchemy.orm import Session
-from app.schemas import ETF, ETFExplanation
+from app.schemas import ETFExplanation
 from app.services.asset_classes import equity_analytics_supported, normalize_asset_class
 from app.services.analytics_service import _holdings_snapshot, _allocation_snapshot
 from app.services.scoring_service import compute_trueetf_scores
-from app.services.etf_history import get_fund_size_snapshot
+from app.services.etf_history import ETFMetadataRecord, get_fund_size_snapshot
 
 OPENAI_MODEL = os.getenv("OPENAI_EXPLAIN_MODEL", "gpt-4o-mini")
 
@@ -56,7 +56,7 @@ def _top_buckets(snapshot: Dict, limit: int = 10) -> str:
     return "\n".join(f"  - {bucket}: {weight:.1f}%" for bucket, weight in items) or "  (none)"
 
 
-def build_etf_context(db: Session, etf: ETF) -> str:
+def build_etf_context(db: Session, etf: ETFMetadataRecord) -> str:
     """Assemble a compact, structured plain-text summary of everything known
     about this ETF in the DB, to be used as grounding context for the LLM."""
     fund_size = get_fund_size_snapshot(db, etf.identity_id)

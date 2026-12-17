@@ -17,8 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from app.schemas import (
-    ETF, ETFIdentity, ETFFund, ETFShareClass, FundSize, FXRate,
-    Holding, Allocation, Performance, ETFScore, ShareClassSnapshot,
+    ETFIdentity, ETFIdentifier, ETFFund, ETFFundVersion, ETFShareClass,
+    ETFShareClassVersion, FundSizeSnapshot, FXRate, Holding,
+    Allocation, Performance, ETFScore, ShareClassSnapshot,
 )
 from app.models import ETFResponse, ExposureRequest
 from app.services.asset_classes import normalize_asset_class, normalize_isin, normalize_bucket
@@ -51,8 +52,10 @@ class AssetResponseTests(unittest.TestCase):
                  ("multi asset", "Multi-Asset", False), ("Crypto", "Digital Assets", False)]
         for raw, category, supported in cases:
             with self.subTest(raw=raw):
-                etf = ETF(id=uuid4(), isin="IE00B4L5Y983", name="Test", asset_class=raw, valid_date=DAY,
-                          created_at=datetime.now(), updated_at=datetime.now())
+                etf = SimpleNamespace(
+                    id=uuid4(), isin="IE00B4L5Y983", name="Test", asset_class=raw,
+                    valid_date=DAY, created_at=datetime.now(), updated_at=datetime.now(),
+                )
                 result = ETFResponse.model_validate(etf).model_dump(mode="json")
                 self.assertEqual(result["asset_class"], category)
                 self.assertEqual(result["equity_analytics_supported"], supported)
@@ -221,56 +224,58 @@ class AnalyticsDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
         for model in (
-            ETFIdentity, ETFFund, ETFShareClass, ShareClassSnapshot, ETF,
-            FundSize, FXRate, Holding, Allocation, Performance, ETFScore,
+            ETFIdentity, ETFIdentifier, ETFFund, ETFFundVersion, ETFShareClass,
+            ETFShareClassVersion, ShareClassSnapshot, FundSizeSnapshot, FXRate,
+            Holding, Allocation, Performance, ETFScore,
         ):
             model.__table__.create(self.engine)
         self.db = Session(self.engine)
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.db.close)
 
-    def fund(self, asset="Equities"):
-        isin = str(uuid4())[:12]
-        identity = ETFIdentity(id=uuid4(), isin=isin)
-        self.db.add(identity)
-        self.db.flush()
-        fund = ETF(id=uuid4(), identity_id=identity.id, valid_date=DAY, isin=isin,
-                   name="Fund", provider="Test", asset_class=asset, ter=0.1)
-        self.db.add(fund)
-        self.db.flush()
-        return fund
+    def fund(self, asset="Equities", provider="Test", currency="USD"):
+        isin = f"IE{uuid4().hex[:10].upper()}"
+        record, _ = create_or_get_etf_version(
+            self.db,
+            isin,
+            DAY,
+            {
+                "name": "Fund",
+                "provider": provider,
+                "asset_class": asset,
+                "ter": 0.1,
+                "currency": currency,
+                "fund_currency": currency,
+            },
+        )
+        return record
+
+    def set_metadata(self, etf, **values):
+        record, _ = create_or_get_etf_version(self.db, etf.isin, DAY, values)
+        return record
 
     def test_metadata_and_fund_size_are_selected_as_of_date(self):
         isin = "IE00B4L5Y983"
-        identity = ETFIdentity(isin=isin)
-        self.db.add(identity)
-        self.db.flush()
         prior_date = DAY - timedelta(days=30)
-        prior = ETF(identity_id=identity.id, valid_date=prior_date, isin=isin, name="Prior")
-        self.db.add(prior)
-        self.db.flush()
-
-        current, created = create_or_get_etf_version(self.db, isin, DAY, {"name": "Current"})
+        prior, created = create_or_get_etf_version(self.db, isin, prior_date, {"name": "Prior"})
         self.assertTrue(created)
-        self.assertNotEqual(prior.id, current.id)
+        current, created = create_or_get_etf_version(self.db, isin, DAY, {"name": "Current"})
+        self.assertFalse(created)
+        self.assertEqual(prior.identity_id, current.identity_id)
         self.assertEqual(get_etf(self.db, isin, prior_date).name, "Prior")
         self.assertEqual(get_etf(self.db, isin, DAY).name, "Current")
         self.assertEqual(get_etf(self.db, isin, DAY - timedelta(days=1)).name, "Prior")
 
-        upsert_fund_size(self.db, identity.id, 100, prior_date)
-        upsert_fund_size(self.db, identity.id, 200, DAY)
+        upsert_fund_size(self.db, current.identity_id, 100, prior_date, "USD")
+        upsert_fund_size(self.db, current.identity_id, 200, DAY, "USD")
         self.db.flush()
-        self.assertEqual(get_fund_size(self.db, identity.id, prior_date), 100)
-        self.assertEqual(get_fund_size(self.db, identity.id, DAY - timedelta(days=1)), 100)
-        self.assertEqual(get_fund_size(self.db, identity.id, DAY), 200)
+        self.assertEqual(get_fund_size(self.db, current.identity_id, prior_date), 100)
+        self.assertEqual(get_fund_size(self.db, current.identity_id, DAY - timedelta(days=1)), 100)
+        self.assertEqual(get_fund_size(self.db, current.identity_id, DAY), 200)
 
     def test_load_script_imports_ishares_net_assets_idempotently(self):
-        first_fund = self.fund()
-        first_fund.provider = "iShares"
-        first_fund.currency = "GBP"
-        second_fund = self.fund()
-        second_fund.provider = "Vanguard"
-        second_fund.currency = "USD"
+        first_fund = self.fund(provider="iShares", currency="GBP")
+        self.fund(provider="Vanguard", currency="USD")
         source_date = date(2026, 12, 15)
         fetcher = lambda isin: {
             "fund_size": 3_010_819_985,
@@ -288,7 +293,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(first_run["records_created"], 1)
         self.assertEqual(second_run["records_created"], 0)
         self.assertEqual(second_run["records_updated"], 1)
-        rows = self.db.query(FundSize).filter(FundSize.valid_date == source_date).all()
+        rows = self.db.query(FundSizeSnapshot).filter_by(valid_date=source_date).all()
         self.assertEqual(len(rows), 1)
         share_class = self.db.query(ETFShareClass).filter_by(identity_id=first_fund.identity_id).one()
         self.assertEqual(rows[0].fund_id, share_class.fund_id)
@@ -303,8 +308,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertIsNone(class_snapshot.net_assets)
 
     def test_scoring_converts_fund_size_using_snapshot_currency(self):
-        fund = self.fund()
-        fund.currency = "GBP"
+        fund = self.fund(currency="GBP")
         upsert_fund_size(self.db, fund.identity_id, 3_010_819_985, DAY, currency="USD")
         with patch("app.services.scoring_service.get_latest_rate", return_value=1.0) as get_rate:
             metrics = _compute_raw_metrics(self.db, fund, DAY)
@@ -312,23 +316,21 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(metrics["fund_size_usd"], 3_010_819_985)
 
     def test_complete_fund_aggregates_mapped_share_classes_in_base_currency(self):
-        usd_class = self.fund()
-        usd_class.currency = "USD"
-        gbp_class = self.fund()
-        gbp_class.currency = "GBP"
+        usd_class = self.fund(currency="USD")
+        gbp_class = self.fund(currency="GBP")
         usd_mapping = ensure_share_class(self.db, usd_class.identity_id, DAY, fund_currency="USD")
         ensure_share_class(self.db, gbp_class.identity_id, DAY, fund_currency="GBP")
         fund = self.db.query(ETFFund).filter_by(id=usd_mapping.fund_id).one()
-        fund.base_currency = "GBP"
         fund.share_classes_complete = True
         assign_share_class_to_fund(self.db, gbp_class.identity_id, fund.id)
+        self.set_metadata(usd_class, fund_currency="GBP")
         self.db.add(FXRate(date=DAY, source_currency="GBP", target_currency="USD", rate=0.8))
         upsert_share_class_snapshot(self.db, usd_class.identity_id, DAY, "USD", 10, 10.0, 100.0)
         upsert_share_class_snapshot(self.db, gbp_class.identity_id, DAY, "GBP", 8, 10.0, 80.0)
         self.db.flush()
 
         updated = aggregate_complete_funds(self.db, DAY)
-        snapshot = self.db.query(FundSize).filter_by(fund_id=fund.id, valid_date=DAY).one()
+        snapshot = self.db.query(FundSizeSnapshot).filter_by(fund_id=fund.id, valid_date=DAY).one()
 
         self.assertEqual(updated, [fund.id])
         self.assertEqual(snapshot.fund_size, 205)
@@ -341,11 +343,11 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         prior_date = date(2026, 10, 1)
         current_date = date(2026, 12, 16)
         self.db.add_all([
-            FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100),
-            FundSize(etf_id=fund.identity_id, valid_date=current_date, fund_size=103),
             Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
             Performance(etf_id=fund.identity_id, date=current_date, close_price=101),
         ])
+        upsert_fund_size(self.db, fund.identity_id, 100, prior_date, "USD")
+        upsert_fund_size(self.db, fund.identity_id, 103, current_date, "USD")
         self.db.flush()
 
         with patch.object(routes, "resolve_etf", return_value=fund):
@@ -363,17 +365,16 @@ class AnalyticsDatabaseTests(unittest.TestCase):
     def test_flows_endpoint_converts_aum_snapshots_to_etf_currency(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
             routes = importlib.import_module("app.api.routes.etfs")
-        fund = self.fund()
-        fund.currency = "GBP"
+        fund = self.fund(currency="GBP")
         prior_date = date(2026, 10, 1)
         current_date = date(2026, 12, 16)
         self.db.add_all([
-            FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100, currency="USD"),
-            FundSize(etf_id=fund.identity_id, valid_date=current_date, fund_size=120, currency="GBP"),
             FXRate(date=prior_date, source_currency="GBP", target_currency="USD", rate=0.8),
             Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
             Performance(etf_id=fund.identity_id, date=current_date, close_price=100),
         ])
+        upsert_fund_size(self.db, fund.identity_id, 100, prior_date, "USD")
+        upsert_fund_size(self.db, fund.identity_id, 120, current_date, "GBP")
         self.db.flush()
 
         with patch.object(routes, "resolve_etf", return_value=fund):
@@ -390,15 +391,14 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
             routes = importlib.import_module("app.api.routes.etfs")
         usd_class = self.fund()
-        usd_class.currency = "USD"
         gbp_class = self.fund()
-        gbp_class.currency = "GBP"
+        create_or_get_etf_version(self.db, gbp_class.isin, DAY, {"currency": "GBP"})
         usd_mapping = ensure_share_class(self.db, usd_class.identity_id, DAY, fund_currency="USD")
         ensure_share_class(self.db, gbp_class.identity_id, DAY, fund_currency="GBP")
         fund = self.db.query(ETFFund).filter_by(id=usd_mapping.fund_id).one()
-        fund.base_currency = "GBP"
         fund.share_classes_complete = True
         assign_share_class_to_fund(self.db, gbp_class.identity_id, fund.id)
+        create_or_get_etf_version(self.db, usd_class.isin, DAY, {"fund_currency": "GBP"})
         prior_date = date(2026, 10, 1)
         current_date = date(2026, 12, 16)
         for fx_date in (prior_date, current_date):
@@ -436,17 +436,16 @@ class AnalyticsDatabaseTests(unittest.TestCase):
     def test_flows_endpoint_refreshes_stale_ishares_prices(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
             routes = importlib.import_module("app.api.routes.etfs")
-        fund = self.fund()
-        fund.provider = "iShares"
+        fund = self.fund(provider="iShares")
         current_date = date.today()
         prior_date = current_date - timedelta(days=76)
         stale_date = current_date - timedelta(days=30)
         self.db.add_all([
-            FundSize(etf_id=fund.identity_id, valid_date=prior_date, fund_size=100),
-            FundSize(etf_id=fund.identity_id, valid_date=current_date, fund_size=103),
             Performance(etf_id=fund.identity_id, date=prior_date, close_price=100),
             Performance(etf_id=fund.identity_id, date=stale_date, close_price=101),
         ])
+        upsert_fund_size(self.db, fund.identity_id, 100, prior_date, "USD")
+        upsert_fund_size(self.db, fund.identity_id, 103, current_date, "USD")
         self.db.flush()
 
         def refresh_prices(identity_id, isin, db):
@@ -503,8 +502,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(pair["status"], "unavailable")
 
     def test_currency_fallback_uses_holding_currency_not_fund_currency(self):
-        fund = self.fund()
-        fund.currency = "CHF"
+        fund = self.fund(currency="CHF")
         self.holding(fund)
         exposure = AnalyticsService.calculate_portfolio_exposure(self.db, self.portfolio(fund))
         self.assertEqual(exposure["currencies"], {})
@@ -781,8 +779,7 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         good, bad = self.fund(), self.fund()
         for fund in (good, bad):
             self.prices(fund)
-            self.db.add(FundSize(etf_id=fund.identity_id, valid_date=DAY, fund_size=1_000_000_000))
-            fund.currency = "USD"
+            upsert_fund_size(self.db, fund.identity_id, 1_000_000_000, DAY, "USD")
             self.allocation(fund, "country", "US")
             self.allocation(fund, "sector", "Technology")
             self.allocation(fund, "currency", "USD")

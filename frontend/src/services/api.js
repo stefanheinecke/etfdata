@@ -107,19 +107,6 @@ export const adminService = {
   verify() {
     return api.get('/admin/verify')
   },
-  importETF(symbol, csvFile = null, name = null, ter = null, isin = null) {
-    const params = { symbol }
-    if (isin) params.isin = isin
-    if (name) params.name = name
-    if (ter != null) params.ter = ter
-    const config = { params }
-    if (csvFile) {
-      const form = new FormData()
-      form.append('csv_file', csvFile)
-      return api.post('/admin/import-etf', form, config)
-    }
-    return api.post('/admin/import-etf', null, config)
-  },
   createApiKey(name, rateLimit = 60, email = null) {
     const params = { name, rate_limit_per_minute: rateLimit }
     if (email) params.email = email
@@ -136,14 +123,11 @@ export const adminService = {
   reset() {
     return api.post('/admin/reset')
   },
-  refreshPrices() {
-    return api.post('/admin/refresh-prices')
+  importPricesIsharesBulk() {
+    return api.post('/admin/import-prices-ishares/bulk')
   },
-  refreshPricesStatus(jobId) {
-    return api.get(`/admin/refresh-prices/status/${jobId}`)
-  },
-  backfillEodhdSymbols() {
-    return api.post('/admin/backfill-eodhd-symbols')
+  importPricesIsharesStatus(jobId) {
+    return api.get(`/admin/import-prices-ishares/bulk/status/${jobId}`)
   },
   refreshFxRates() {
     return api.post('/admin/refresh-fx-rates')
@@ -175,19 +159,6 @@ export const adminService = {
   },
   addHolding(etfId, holdingData) {
     return api.post(`/admin/etfs/${etfId}/holdings`, holdingData)
-  },
-  previewImport(symbol, csvFile = null, name = null, ter = null, isin = null) {
-    const params = { symbol }
-    if (isin) params.isin = isin
-    if (name) params.name = name
-    if (ter != null) params.ter = ter
-    const config = { params }
-    if (csvFile) {
-      const form = new FormData()
-      form.append('csv_file', csvFile)
-      return api.post('/admin/preview-import', form, config)
-    }
-    return api.post('/admin/preview-import', null, config)
   },
   uploadFactsheet(pdfFile) {
     const form = new FormData()

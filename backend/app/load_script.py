@@ -7,11 +7,12 @@ import math
 from pathlib import Path
 import sys
 
-from app.schemas import ETF, ETFFund, FundSize
+from app.schemas import ETFFund, FundSizeSnapshot
 from app.services.etf_history import (
     aggregate_complete_funds,
+    create_or_get_etf_version,
     ensure_share_class,
-    latest_etf_query,
+    list_etf_versions,
     upsert_fund_size,
     upsert_share_class_snapshot,
 )
@@ -50,9 +51,7 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progre
     """
     as_of = as_of or datetime.now(timezone.utc).date()
     fetcher = fetcher or fetch_ishares_fund_size
-    etfs = latest_etf_query(db, as_of).filter(
-        ETF.provider.ilike("%ishares%")
-    ).order_by(ETF.isin).all()
+    etfs = list_etf_versions(db, as_of, provider_contains="ishares")
     if progress:
         progress(f"Found {len(etfs)} current iShares ETFs to process.")
     created = 0
@@ -96,19 +95,23 @@ def load_fund_size_snapshots(db, as_of: date | None = None, fetcher=None, progre
                 progress(f"[{index}/{len(etfs)}] Failed {etf.isin}: {exc}")
             continue
 
-        exists = db.query(FundSize.id).filter_by(
-            fund_id=ensure_share_class(db, etf.identity_id, source_date).fund_id,
-            valid_date=source_date,
-        ).first() is not None
         share_class = ensure_share_class(
             db, etf.identity_id, source_date, fund_currency=fund_currency
         )
-        if class_currency:
-            share_class.currency = class_currency
-        if source.get("dividend_policy") in ("Accumulating", "Distributing"):
-            share_class.dividend_policy = source["dividend_policy"]
-        if source.get("hedged") is not None:
-            share_class.hedged = bool(source["hedged"])
+        exists = db.query(FundSizeSnapshot.id).filter_by(
+            fund_id=share_class.fund_id,
+            valid_date=source_date,
+        ).first() is not None
+        version_values = {
+            "name": source.get("share_class_name") or etf.name,
+            "fund_name": source.get("fund_name") or etf.fund_name or etf.name,
+            "provider": source.get("provider") or etf.provider or "iShares",
+            "fund_currency": fund_currency,
+            "currency": class_currency,
+            "dividend_policy": source.get("dividend_policy") or etf.dividend_policy,
+            "hedged": source.get("hedged") if source.get("hedged") is not None else etf.hedged,
+        }
+        create_or_get_etf_version(db, etf.isin, source_date, version_values)
         share_class_snapshot = upsert_share_class_snapshot(
             db,
             etf.identity_id,

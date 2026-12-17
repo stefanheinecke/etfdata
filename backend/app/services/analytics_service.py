@@ -5,11 +5,11 @@ from itertools import combinations
 from uuid import UUID
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from app.schemas import Holding, Allocation, ETF, Performance
+from app.schemas import Holding, Allocation, Performance
 from app.services.asset_classes import (
     equity_analytics_supported, normalize_asset_class, normalize_isin, normalize_bucket,
 )
-from app.services.etf_history import get_etf_version, latest_etf_query
+from app.services.etf_history import get_etf_version, list_etf_versions
 
 MIN_CLASSIFICATION_COVERAGE = 95.0  # Percent of full fund weight, not just known rows.
 
@@ -190,7 +190,9 @@ class AnalyticsService:
         if not equity_analytics_supported(target_etf.asset_class):
             return {"similar_etfs": [], "status": "unavailable", "reason": "Unsupported asset class for equity analytics"}
 
-        all_etfs = latest_etf_query(db).filter(ETF.identity_id != etf_id).limit(50).all()
+        all_etfs = list_etf_versions(
+            db, exclude_identity_ids=[etf_id], limit=50
+        )
 
         similarities = []
 
@@ -225,14 +227,8 @@ class AnalyticsService:
         """
         import math
 
-        query = latest_etf_query(db, valid_date)
-        if etf_ids is not None:
-            query = query.filter(ETF.identity_id.in_(etf_ids))
-        elif etf_id:
-            query = query.filter(ETF.identity_id == etf_id)
-        else:
-            query = query.order_by(ETF.isin)
-        etfs = query.all()
+        selected_ids = etf_ids if etf_ids is not None else ([etf_id] if etf_id else None)
+        etfs = list_etf_versions(db, valid_date, identity_ids=selected_ids)
         results = []
 
         for etf in etfs:
@@ -397,7 +393,9 @@ class AnalyticsService:
             return {"alternatives": [], "replaced_etf_id": replace_etf_id}
 
         portfolio_ids = {UUID(str(p["etf_id"])) for p in portfolio}
-        candidates = latest_etf_query(db).filter(ETF.identity_id.notin_(portfolio_ids)).limit(50).all()
+        candidates = list_etf_versions(
+            db, exclude_identity_ids=list(portfolio_ids), limit=50
+        )
         total_rest_weight = sum(p["weight"] for p in rest) or 1
 
         results = []
@@ -447,7 +445,9 @@ class AnalyticsService:
 
         etf_ids = list(dict.fromkeys(UUID(str(p["etf_id"])) for p in portfolio))
         if include_replacements:
-            candidates = latest_etf_query(db).filter(ETF.identity_id.notin_(etf_ids)).limit(candidate_limit).all()
+            candidates = list_etf_versions(
+                db, exclude_identity_ids=etf_ids, limit=candidate_limit
+            )
 
         def get_overlap(id_a, id_b):
             result = AnalyticsService.calculate_overlap(db, [id_a, id_b])

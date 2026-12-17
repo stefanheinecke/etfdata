@@ -1,6 +1,7 @@
 import logging
 import os
 import requests
+import time
 from datetime import datetime
 from sqlalchemy.orm import Session
 from app.schemas import ETLJob
@@ -51,19 +52,37 @@ class ETLPipeline:
         return job
 
     def _import_etf_data(self) -> int:
-        """Call backend /admin/refresh-prices to upsert latest closing prices."""
+        """Import available iShares NAV history through the backend bulk job."""
         resp = requests.post(
-            f"{BACKEND_URL}/admin/refresh-prices",
+            f"{BACKEND_URL}/admin/import-prices-ishares/bulk",
             headers={"x-admin-secret": ADMIN_SECRET},
-            timeout=180,
+            timeout=30,
         )
         resp.raise_for_status()
-        data = resp.json()
+        job_id = resp.json()["job_id"]
+        deadline = time.monotonic() + 3600
+        while time.monotonic() < deadline:
+            status = requests.get(
+                f"{BACKEND_URL}/admin/import-prices-ishares/bulk/status/{job_id}",
+                headers={"x-admin-secret": ADMIN_SECRET},
+                timeout=30,
+            )
+            status.raise_for_status()
+            data = status.json()
+            if data.get("status") in {"done", "error"}:
+                break
+            time.sleep(2)
+        else:
+            raise TimeoutError("iShares NAV-history import did not finish within one hour")
+
+        if data.get("status") == "error":
+            raise RuntimeError("; ".join(data.get("errors", [])) or "iShares import failed")
+
         rows = data.get("total_rows_upserted", 0)
         errors = data.get("errors", [])
         if errors:
-            logger.warning("refresh-prices reported errors: %s", errors)
-        logger.info("refresh-prices: %d rows upserted across %d ETFs",
+            logger.warning("iShares NAV import reported errors: %s", errors)
+        logger.info("iShares NAV import: %d rows upserted across %d ETFs",
                     rows, len(data.get("etfs", [])))
         return rows
 
