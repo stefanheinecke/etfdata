@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS fund_size_snapshots (
 );
 CREATE INDEX IF NOT EXISTS ix_fund_size_snapshots_fund_id ON fund_size_snapshots (fund_id);
 
+ALTER TABLE etf_identifiers ALTER COLUMN id SET DEFAULT gen_random_uuid();
+ALTER TABLE etf_fund_versions ALTER COLUMN id SET DEFAULT gen_random_uuid();
+ALTER TABLE etf_share_class_versions ALTER COLUMN id SET DEFAULT gen_random_uuid();
+
 DO $$
 BEGIN
     IF to_regclass('public.etfs') IS NOT NULL THEN

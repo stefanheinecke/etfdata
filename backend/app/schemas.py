@@ -23,7 +23,7 @@ class ETFIdentity(Base):
 class ETFIdentifier(Base):
     __tablename__ = "etf_identifiers"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()"))
     identity_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_identities.id", ondelete="CASCADE"), nullable=False, index=True)
     identifier_type = Column(String(20), nullable=False)
     identifier_value = Column(String(50), nullable=False)
@@ -61,7 +61,7 @@ class ETFFund(Base):
 class ETFFundVersion(Base):
     __tablename__ = "etf_fund_versions"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()"))
     fund_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_funds.id", ondelete="CASCADE"), nullable=False, index=True)
     valid_from = Column(Date, nullable=False)
     valid_to = Column(Date)
@@ -101,7 +101,7 @@ class ETFShareClass(Base):
 class ETFShareClassVersion(Base):
     __tablename__ = "etf_share_class_versions"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()"))
     share_class_id = Column(PGUUID(as_uuid=True), ForeignKey("etf_share_classes.identity_id", ondelete="CASCADE"), nullable=False, index=True)
     valid_from = Column(Date, nullable=False)
     valid_to = Column(Date)
