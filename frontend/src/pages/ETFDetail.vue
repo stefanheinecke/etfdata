@@ -22,7 +22,7 @@
                 {{ etf.dividend_policy === 'Accumulating' ? 'Acc' : 'Dist' }}
               </span>
             </div>
-            <div class="etf-full-name">{{ etf.name }}</div>
+            <div class="etf-full-name">{{ etf.fund_name || etf.name }}</div>
             <code class="isin-code">{{ etf.isin || '—' }}</code>
           </div>
           <div class="header-kpis">
@@ -73,10 +73,11 @@
           <div v-if="shareClassesLoading" class="loading">Loading share classes…</div>
           <div v-else-if="shareClasses.length" class="table-wrap">
             <table class="data-tbl">
-              <thead><tr><th>ISIN</th><th>Currency</th><th>Distribution</th><th>Hedged</th><th>Shares outstanding</th><th>NAV</th><th>Class assets</th></tr></thead>
+              <thead><tr><th>ISIN</th><th>Share class</th><th>Currency</th><th>Distribution</th><th>Hedged</th><th>Shares outstanding</th><th>NAV</th><th>Class assets</th></tr></thead>
               <tbody>
                 <tr v-for="item in shareClasses" :key="item.isin">
                   <td><code class="mono">{{ item.isin }}</code></td>
+                  <td>{{ item.name || '—' }}</td>
                   <td>{{ item.currency || '—' }}</td>
                   <td>{{ item.dividend_policy || '—' }}</td>
                   <td>{{ item.hedged == null ? '—' : item.hedged ? 'Yes' : 'No' }}</td>
