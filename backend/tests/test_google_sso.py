@@ -17,7 +17,7 @@ from app.core.auth import (
 from app.api.routes import admin
 from app.api.routes import auth
 from app.core import email as email_service
-from app.main import _request_log_identity, app
+from app.main import RequestLogMiddleware, _request_log_identity, app
 from app.schemas import (
     APIKey,
     Base,
@@ -112,6 +112,12 @@ def test_cors_allows_local_vite_dev_server_ports():
 
     assert response["status"] == 200
     assert response_headers[b"access-control-allow-origin"] == b"http://127.0.0.1:3002"
+
+
+def test_cors_wraps_request_logging_middleware():
+    middleware_order = [item.cls for item in app.user_middleware]
+
+    assert middleware_order.index(CORSMiddleware) < middleware_order.index(RequestLogMiddleware)
 
 
 def test_request_log_identity_includes_email_for_web_sessions(auth_db):
