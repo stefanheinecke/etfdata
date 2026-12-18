@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from fastapi import HTTPException, Response
+from starlette.middleware.cors import CORSMiddleware
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -16,7 +17,7 @@ from app.core.auth import (
 from app.api.routes import admin
 from app.api.routes import auth
 from app.core import email as email_service
-from app.main import _request_log_identity
+from app.main import _request_log_identity, app
 from app.schemas import (
     APIKey,
     Base,
@@ -76,6 +77,41 @@ def test_confirmation_api_base_url_uses_trueetf_domain(
     monkeypatch.setenv("API_BASE_URL", configured_api_url)
 
     assert auth._confirmation_api_base_url() == expected_api_url
+
+
+def test_cors_allows_local_vite_dev_server_ports():
+    cors_config = next(item for item in app.user_middleware if item.cls is CORSMiddleware)
+    middleware = CORSMiddleware(lambda scope, receive, send: None, **cors_config.options)
+    messages = []
+    scope = {
+        "type": "http",
+        "method": "OPTIONS",
+        "path": "/etfs/test/flows",
+        "raw_path": b"/etfs/test/flows",
+        "query_string": b"",
+        "scheme": "http",
+        "server": ("127.0.0.1", 3002),
+        "client": ("127.0.0.1", 12345),
+        "http_version": "1.1",
+        "headers": [
+            (b"origin", b"http://127.0.0.1:3002"),
+            (b"access-control-request-method", b"GET"),
+            (b"access-control-request-headers", b"x-api-key"),
+        ],
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(middleware(scope, receive, send))
+    response = next(message for message in messages if message["type"] == "http.response.start")
+    response_headers = dict(response["headers"])
+
+    assert response["status"] == 200
+    assert response_headers[b"access-control-allow-origin"] == b"http://127.0.0.1:3002"
 
 
 def test_request_log_identity_includes_email_for_web_sessions(auth_db):

@@ -342,8 +342,25 @@ async def get_etf_flows(
 
     etf = resolve_etf(db, etf_id)
     if share_class_only:
-        from app.schemas import Performance, ShareClassSnapshot
+        from app.schemas import ETFFund, ETFShareClass, FundSizeSnapshot, Performance, ShareClassSnapshot
         from app.services.performance_calculator import calculate_monthly_flows
+        from app.services.etf_history import get_fund_version
+
+        share_class = db.query(ETFShareClass).filter_by(identity_id=etf.identity_id).first()
+        fund = db.query(ETFFund).filter_by(id=share_class.fund_id).first() if share_class else None
+        fund_version = get_fund_version(db, fund.id) if fund else None
+
+        latest_price_date = db.query(func.max(Performance.date)).filter(
+            Performance.etf_id == etf.identity_id
+        ).scalar()
+        if (etf.provider or "").strip().lower() == "ishares" and (
+            latest_price_date is None or latest_price_date < date_type.today() - timedelta(days=7)
+        ):
+            try:
+                from app.services.price_fetcher_ishares import fetch_prices_ishares
+                fetch_prices_ishares(etf.identity_id, etf.isin, db)
+            except Exception:
+                pass
 
         snapshots = db.query(
             ShareClassSnapshot.valid_date,
@@ -373,11 +390,50 @@ async def get_etf_flows(
         performance_dates = {row.date for row in performance}
         prices.extend(row for row in snapshot_prices if row["date"] not in performance_dates)
         points = calculate_monthly_flows(class_assets, prices, months=months)
+        scope = "share_class"
+        message = None
+
+        if not points and fund:
+            fund_sizes = db.query(
+                FundSizeSnapshot.valid_date,
+                FundSizeSnapshot.fund_size,
+                FundSizeSnapshot.currency,
+            ).filter(
+                FundSizeSnapshot.fund_id == fund.id
+            ).order_by(FundSizeSnapshot.valid_date).all()
+            target_currency = (fund_version.base_currency if fund_version else etf.currency) or ""
+            normalized_fund_sizes = []
+            for row in fund_sizes:
+                source_currency = (row.currency or target_currency).strip().upper()
+                if source_currency and target_currency and source_currency != target_currency:
+                    rate = get_rate_on_or_before(db, source_currency, target_currency, row.valid_date)
+                    if rate is None:
+                        continue
+                    amount = row.fund_size * rate if row.fund_size is not None else None
+                else:
+                    amount = row.fund_size
+                normalized_fund_sizes.append({"date": row.valid_date, "fund_size": amount})
+
+            points = calculate_monthly_flows(normalized_fund_sizes, prices, months=months)
+            if points:
+                scope = "fund_proxy"
+                message = (
+                    "Fund-level AUM is shown because historical assets for this share class are unavailable; "
+                    "the selected class's NAV/price history is used as a return proxy."
+                )
+
+        if not points and message is None:
+            message = (
+                f"Insufficient history for {etf.isin}: found {len(class_assets)} share-class asset snapshots "
+                f"and {len(prices)} NAV/price observations. At least two dated asset values and matching "
+                "price observations are needed."
+            )
         return {
             "etf_id": str(etf.identity_id),
-            "fund_id": str(etf.fund_id) if etf.fund_id else None,
-            "currency": etf.currency,
-            "scope": "share_class",
+            "fund_id": str(fund.id) if fund else None,
+            "currency": (fund_version.base_currency if scope == "fund_proxy" and fund_version else etf.currency),
+            "scope": scope,
+            "message": message,
             "points": points,
         }
 

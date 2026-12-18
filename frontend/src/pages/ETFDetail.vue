@@ -194,7 +194,7 @@
             <div class="chart-box"><canvas ref="flowCanvas"></canvas></div>
             <p class="flow-note">{{ flowNote }}</p>
           </div>
-          <div v-else class="empty-state"><p>{{ flowEmptyMessage }}</p></div>
+              <div v-else class="empty-state"><p>{{ flowError || flowEmptyMessage }}</p></div>
         </div>
 
         <!-- ── Risk ─────────────────────────────────────── -->
@@ -264,6 +264,7 @@ const performance = ref([])
 const flowData = ref([])
 const flowMeta = ref(null)
 const flowsLoaded = ref(false)
+const flowError = ref('')
 const shareClasses = ref([])
 const shareClassesMeta = ref(null)
 const shareClassesLoading = ref(false)
@@ -393,16 +394,17 @@ const flowSummary = computed(() => {
   const fmt = value => `${value > 0 ? '+' : ''}${Number(value).toFixed(2)}%`
   return [
     { label: `Latest ${point.direction}`, value: fmt(point.flow_pct), color: point.flow_pct < 0 ? '#dc2626' : '#16a34a' },
-    { label: 'Class-assets change', value: fmt(point.aum_growth_pct), color: 'var(--text)' },
+    { label: flowMeta.value?.scope === 'fund_proxy' ? 'Fund AUM change' : 'Class-assets change', value: fmt(point.aum_growth_pct), color: 'var(--text)' },
     { label: 'Price return', value: fmt(point.price_return_pct), color: 'var(--text)' },
     { label: 'As of', value: point.date, color: 'var(--text)' },
   ]
 })
 const flowNote = computed(() => {
+  if (flowMeta.value?.scope === 'fund_proxy') return flowMeta.value.message
   return `Estimated net flow uses the assets and NAV or price history for ${etf.value?.isin || 'this share class'}. Other share classes are not combined.`
 })
 const flowEmptyMessage = computed(() => {
-  return 'Not enough dated share-class assets and NAV or price history to estimate monthly flows.'
+  return flowMeta.value?.message || 'Not enough dated share-class assets and NAV or price history to estimate monthly flows.'
 })
 
 function setPeriod(label) { activePeriod.value = label; renderChart() }
@@ -577,7 +579,7 @@ async function loadShareClasses() {
 
 function resetClassData() {
   holdings.value = []; allocations.value = []; performance.value = []
-  flowData.value = []; flowMeta.value = null; flowsLoaded.value = false; etfRisk.value = null
+  flowData.value = []; flowMeta.value = null; flowsLoaded.value = false; flowError.value = ''; etfRisk.value = null
   explanation.value = null; explanationError.value = ''
   expandedGroups.value = new Set(); activePeriod.value = '1M'
   if (chartInstance) { chartInstance.destroy(); chartInstance = null }
@@ -618,6 +620,7 @@ async function switchTab(tab) {
 async function loadTab(tab) {
   if (!etf.value) return
   detailLoading.value = true
+  if (tab === 'Inflow/Outflow') flowError.value = ''
   try {
     if (tab === 'Holdings') {
       const r = await etfService.getHoldings(etf.value.id)
@@ -638,7 +641,14 @@ async function loadTab(tab) {
       const r = await etfService.getETFRiskMetrics(etf.value.id)
       etfRisk.value = r.data
     }
-  } catch (e) { console.error(e) } finally { detailLoading.value = false }
+  } catch (e) {
+    console.error(e)
+    if (tab === 'Inflow/Outflow') {
+      flowError.value = e.response?.data?.detail || (e.message === 'Network Error'
+        ? 'Could not reach the ETF API. Check the API connection and CORS settings.'
+        : e.message)
+    }
+  } finally { detailLoading.value = false }
   if (tab === 'Performance') await renderChart()
   if (tab === 'Inflow/Outflow') await renderFlowChart()
 }
@@ -651,7 +661,9 @@ async function loadExplanation() {
     const r = await etfService.getExplanation(etf.value.id)
     explanation.value = r.data
   } catch (e) {
-    explanationError.value = e.response?.data?.detail || e.message
+    explanationError.value = e.response?.data?.detail || (e.message === 'Network Error'
+      ? 'Could not reach the ETF API. Check the API connection and CORS settings.'
+      : e.message)
   } finally {
     explanationLoading.value = false
   }

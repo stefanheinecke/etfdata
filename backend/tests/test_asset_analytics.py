@@ -482,6 +482,31 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(result["points"][0]["aum_growth_pct"], 20.0)
         self.assertEqual(result["points"][0]["flow_pct"], 20.0)
 
+    def test_selected_class_flows_fall_back_to_labeled_fund_estimate(self):
+        with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
+            routes = importlib.import_module("app.api.routes.etfs")
+        etf = self.fund()
+        prior_date = date(2026, 10, 1)
+        current_date = date(2026, 12, 16)
+        self.db.add_all([
+            Performance(etf_id=etf.identity_id, date=prior_date, close_price=100),
+            Performance(etf_id=etf.identity_id, date=current_date, close_price=101),
+        ])
+        upsert_fund_size(self.db, etf.identity_id, 100, prior_date, "USD")
+        upsert_fund_size(self.db, etf.identity_id, 103, current_date, "USD")
+        self.db.flush()
+
+        with patch.object(routes, "resolve_etf", return_value=etf):
+            result = asyncio.run(routes.get_etf_flows(
+                str(etf.identity_id), months=12, share_class_only=True,
+                db=self.db, api_key=None,
+            ))
+
+        self.assertEqual(result["scope"], "fund_proxy")
+        self.assertIn("Fund-level AUM", result["message"])
+        self.assertEqual(len(result["points"]), 1)
+        self.assertEqual(result["points"][0]["flow_pct"], 2.0)
+
     def test_flows_endpoint_refreshes_stale_ishares_prices(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
             routes = importlib.import_module("app.api.routes.etfs")
