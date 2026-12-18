@@ -23,6 +23,16 @@
               </span>
             </div>
             <div class="etf-full-name">{{ etf.fund_name || etf.name }}</div>
+            <label v-if="shareClasses.length" class="class-picker">
+              <span>Share class</span>
+              <select :value="etf.isin" :disabled="shareClassesLoading || classSwitching || detailLoading || explanationLoading" @change="changeShareClass($event.target.value)">
+                <option v-for="item in shareClasses" :key="item.isin" :value="item.isin">
+                  {{ item.name || item.isin }} ({{ item.isin }})
+                </option>
+              </select>
+              <small v-if="classSwitching" role="status">Loading share-class data…</small>
+              <small v-if="classSwitchError" class="class-switch-error">{{ classSwitchError }}</small>
+            </label>
             <code class="isin-code">{{ etf.isin || '—' }}</code>
           </div>
           <div class="header-kpis">
@@ -239,7 +249,9 @@ import { ref, computed, inject, watch, nextTick, onBeforeUnmount } from 'vue'
 import { Chart } from 'chart.js/auto'
 import { etfService } from '../services/api.js'
 
-const etf = inject('selectedETF')
+const selectedETF = inject('selectedETF')
+const activeETF = ref(null)
+const etf = computed(() => activeETF.value || selectedETF.value)
 const navigateTo = inject('navigateTo')
 function goBack() { navigateTo('etfs') }
 
@@ -255,6 +267,8 @@ const flowsLoaded = ref(false)
 const shareClasses = ref([])
 const shareClassesMeta = ref(null)
 const shareClassesLoading = ref(false)
+const classSwitching = ref(false)
+const classSwitchError = ref('')
 const etfRisk = ref(null)
 const explanation = ref(null)
 const explanationLoading = ref(false)
@@ -379,23 +393,16 @@ const flowSummary = computed(() => {
   const fmt = value => `${value > 0 ? '+' : ''}${Number(value).toFixed(2)}%`
   return [
     { label: `Latest ${point.direction}`, value: fmt(point.flow_pct), color: point.flow_pct < 0 ? '#dc2626' : '#16a34a' },
-    { label: 'Fund-size change', value: fmt(point.aum_growth_pct), color: 'var(--text)' },
+    { label: 'Class-assets change', value: fmt(point.aum_growth_pct), color: 'var(--text)' },
     { label: 'Price return', value: fmt(point.price_return_pct), color: 'var(--text)' },
     { label: 'As of', value: point.date, color: 'var(--text)' },
   ]
 })
 const flowNote = computed(() => {
-  const currency = flowMeta.value?.currency || etf.value?.fund_currency || 'fund currency'
-  if (flowMeta.value?.share_classes_complete) {
-    return `Estimated net flow combines ${flowMeta.value.share_class_count} mapped share classes in ${currency}. Each class's assets and NAV return are normalized using FX rates on or before their snapshot dates.`
-  }
-  return `Estimated net flow uses this class's NAV against provider-reported fund AUM in ${currency}. The share-class mapping is incomplete, so this is not a consolidated class-by-class flow estimate.`
+  return `Estimated net flow uses the assets and NAV or price history for ${etf.value?.isin || 'this share class'}. Other share classes are not combined.`
 })
 const flowEmptyMessage = computed(() => {
-  if (flowMeta.value && !flowMeta.value.share_classes_complete && flowMeta.value.share_class_count > 1) {
-    return 'Complete the fund share-class mapping before estimating consolidated inflows and outflows.'
-  }
-  return 'Not enough dated fund-size and price history to estimate monthly flows.'
+  return 'Not enough dated share-class assets and NAV or price history to estimate monthly flows.'
 })
 
 function setPeriod(label) { activePeriod.value = label; renderChart() }
@@ -568,6 +575,32 @@ async function loadShareClasses() {
   }
 }
 
+function resetClassData() {
+  holdings.value = []; allocations.value = []; performance.value = []
+  flowData.value = []; flowMeta.value = null; flowsLoaded.value = false; etfRisk.value = null
+  explanation.value = null; explanationError.value = ''
+  expandedGroups.value = new Set(); activePeriod.value = '1M'
+  if (chartInstance) { chartInstance.destroy(); chartInstance = null }
+  if (flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
+}
+
+async function changeShareClass(isin) {
+  if (!isin || isin === etf.value?.isin || classSwitching.value) return
+  classSwitching.value = true
+  classSwitchError.value = ''
+  try {
+    const response = await etfService.getETFById(isin)
+    activeETF.value = response.data
+    resetClassData()
+    if (activeTab.value === 'AI Insight') await loadExplanation()
+    else if (activeTab.value !== 'Overview') await loadTab(activeTab.value)
+  } catch (error) {
+    classSwitchError.value = error.response?.data?.detail || error.message || 'Could not load this share class.'
+  } finally {
+    classSwitching.value = false
+  }
+}
+
 async function switchTab(tab) {
   if (tab !== 'Performance' && chartInstance) { chartInstance.destroy(); chartInstance = null }
   if (tab !== 'Inflow/Outflow' && flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
@@ -597,7 +630,7 @@ async function loadTab(tab) {
       // API returns newest-first; chart/stats below assume oldest-first (left-to-right).
       performance.value = r.data.slice().sort((a, b) => a.date.localeCompare(b.date))
     } else if (tab === 'Inflow/Outflow') {
-      const r = await etfService.getFlows(etf.value.id)
+      const r = await etfService.getFlows(etf.value.id, 36, true)
       flowData.value = r.data.points || []
       flowMeta.value = r.data
       flowsLoaded.value = true
@@ -624,14 +657,11 @@ async function loadExplanation() {
   }
 }
 
-watch(() => etf.value?.id, () => {
+watch(() => selectedETF.value?.id, () => {
+  activeETF.value = selectedETF.value
   activeTab.value = 'Overview'
-  holdings.value = []; allocations.value = []
-  performance.value = []; flowData.value = []; flowMeta.value = null; flowsLoaded.value = false; etfRisk.value = null
+  resetClassData()
   shareClasses.value = []; shareClassesMeta.value = null
-  expandedGroups.value = new Set(); activePeriod.value = '1M'
-  if (chartInstance) { chartInstance.destroy(); chartInstance = null }
-  if (flowChartInstance) { flowChartInstance.destroy(); flowChartInstance = null }
   loadShareClasses()
 }, { immediate: true })
 
@@ -678,6 +708,11 @@ onBeforeUnmount(() => {
 [data-theme="dark"] .tag-acc { background: #064e3b; border-color: #065f46; color: #6ee7b7; }
 [data-theme="dark"] .tag-dist { background: #1e3a8a; border-color: #1d4ed8; color: #93c5fd; }
 .etf-full-name { font-size: .98rem; font-weight: 600; color: var(--text); margin-bottom: .2rem; line-height: 1.45; }
+.class-picker { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; margin: .55rem 0; max-width: 100%; }
+.class-picker span { color: var(--text-muted); font-size: .72rem; font-weight: 600; }
+.class-picker select { max-width: min(100%, 28rem); padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: .82rem; }
+.class-picker small { color: var(--text-muted); font-size: .72rem; }
+.class-picker .class-switch-error { color: #dc2626; }
 .isin-code { font-family: monospace; font-size: .75rem; color: var(--text-muted); }
 .header-kpis { display: flex; gap: 1.75rem; flex-wrap: wrap; align-items: flex-start; }
 .hkpi { display: flex; flex-direction: column; gap: .1rem; }

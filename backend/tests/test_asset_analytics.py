@@ -453,6 +453,35 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(result["points"][0]["share_classes_used"], 2)
         self.assertEqual(result["points"][0]["flow_pct"], 0.0)
 
+    def test_flows_endpoint_can_scope_to_selected_share_class(self):
+        with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
+            routes = importlib.import_module("app.api.routes.etfs")
+        selected_class = self.fund()
+        sibling_class = self.fund()
+        selected_mapping = ensure_share_class(self.db, selected_class.identity_id, DAY, fund_currency="USD")
+        ensure_share_class(self.db, sibling_class.identity_id, DAY, fund_currency="USD")
+        fund = self.db.query(ETFFund).filter_by(id=selected_mapping.fund_id).one()
+        fund.share_classes_complete = True
+        assign_share_class_to_fund(self.db, sibling_class.identity_id, fund.id)
+        prior_date = date(2026, 10, 1)
+        current_date = date(2026, 12, 16)
+        upsert_share_class_snapshot(self.db, selected_class.identity_id, prior_date, "USD", 10, 10, 100)
+        upsert_share_class_snapshot(self.db, selected_class.identity_id, current_date, "USD", 12, 10, 120)
+        upsert_share_class_snapshot(self.db, sibling_class.identity_id, prior_date, "USD", 10, 10, 100)
+        upsert_share_class_snapshot(self.db, sibling_class.identity_id, current_date, "USD", 10, 10, 100)
+        self.db.flush()
+
+        with patch.object(routes, "resolve_etf", return_value=selected_class):
+            result = asyncio.run(routes.get_etf_flows(
+                str(selected_class.identity_id), months=12, share_class_only=True,
+                db=self.db, api_key=None,
+            ))
+
+        self.assertEqual(result["scope"], "share_class")
+        self.assertEqual(len(result["points"]), 1)
+        self.assertEqual(result["points"][0]["aum_growth_pct"], 20.0)
+        self.assertEqual(result["points"][0]["flow_pct"], 20.0)
+
     def test_flows_endpoint_refreshes_stale_ishares_prices(self):
         with patch.dict(sys.modules, {"app.db.database": SimpleNamespace(get_db=lambda: None)}):
             routes = importlib.import_module("app.api.routes.etfs")

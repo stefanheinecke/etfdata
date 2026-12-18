@@ -331,6 +331,7 @@ async def get_etf_performance(
 async def get_etf_flows(
     etf_id: str,
     months: int = Query(36, ge=1, le=120),
+    share_class_only: bool = False,
     db: Session = Depends(get_db),
     api_key: APIKey = Depends(verify_api_key),
 ):
@@ -340,6 +341,46 @@ async def get_etf_flows(
     from app.services.etf_history import get_fund_version, get_share_class_version
 
     etf = resolve_etf(db, etf_id)
+    if share_class_only:
+        from app.schemas import Performance, ShareClassSnapshot
+        from app.services.performance_calculator import calculate_monthly_flows
+
+        snapshots = db.query(
+            ShareClassSnapshot.valid_date,
+            ShareClassSnapshot.shares_outstanding,
+            ShareClassSnapshot.nav,
+            ShareClassSnapshot.net_assets,
+        ).filter_by(share_class_id=etf.identity_id).order_by(ShareClassSnapshot.valid_date).all()
+        class_assets = []
+        snapshot_prices = []
+        for row in snapshots:
+            nav = float(row.nav) if row.nav is not None else None
+            assets = row.net_assets
+            if assets is None and row.shares_outstanding is not None and nav is not None:
+                assets = row.shares_outstanding * nav
+            if assets is not None:
+                class_assets.append({"date": row.valid_date, "fund_size": float(assets)})
+            if nav is not None:
+                snapshot_prices.append({"date": row.valid_date, "nav": nav})
+
+        performance = db.query(Performance.date, Performance.close_price, Performance.nav).filter(
+            Performance.etf_id == etf.identity_id
+        ).order_by(Performance.date).all()
+        prices = [
+            {"date": row.date, "close_price": row.close_price, "nav": row.nav}
+            for row in performance
+        ]
+        performance_dates = {row.date for row in performance}
+        prices.extend(row for row in snapshot_prices if row["date"] not in performance_dates)
+        points = calculate_monthly_flows(class_assets, prices, months=months)
+        return {
+            "etf_id": str(etf.identity_id),
+            "fund_id": str(etf.fund_id) if etf.fund_id else None,
+            "currency": etf.currency,
+            "scope": "share_class",
+            "points": points,
+        }
+
     share_class = db.query(ETFShareClass).filter_by(identity_id=etf.identity_id).first()
     fund = db.query(ETFFund).filter_by(id=share_class.fund_id).first() if share_class else None
     fund_version = get_fund_version(db, fund.id) if fund else None

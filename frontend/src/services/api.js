@@ -42,8 +42,8 @@ export const etfService = {
   getPerformance(etfId, fromDate = null, toDate = null) {
     return api.get(`/etfs/${etfId}/performance`, { params: { from_date: fromDate, to_date: toDate } })
   },
-  getFlows(etfId, months = 36) {
-    return api.get(`/etfs/${etfId}/flows`, { params: { months } })
+  getFlows(etfId, months = 36, shareClassOnly = false) {
+    return api.get(`/etfs/${etfId}/flows`, { params: { months, share_class_only: shareClassOnly } })
   },
   getExplanation(etfId) {
     return api.get(`/etfs/${etfId}/explain`)
