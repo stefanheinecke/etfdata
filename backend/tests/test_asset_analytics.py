@@ -5,9 +5,10 @@ import html
 import importlib
 import json
 import math
+import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -292,6 +293,35 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(results[0].fund_size, 100)
         self.assertEqual(results[0].shares_outstanding, 10)
         self.assertEqual(results[0].nav, 1.25)
+
+    def test_ai_explainer_maps_provider_errors_to_actionable_runtime_error(self):
+        import app.services.etf_explainer as explainer
+
+        class FakeAuthenticationError(Exception):
+            pass
+
+        class FakeOpenAI:
+            def __init__(self, **kwargs):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+            def create(self, **kwargs):
+                raise FakeAuthenticationError("invalid key")
+
+        openai_module = ModuleType("openai")
+        openai_module.OpenAI = FakeOpenAI
+        openai_module.OpenAIError = Exception
+        openai_module.AuthenticationError = FakeAuthenticationError
+        openai_module.RateLimitError = type("FakeRateLimitError", (Exception,), {})
+        openai_module.APIConnectionError = type("FakeConnectionError", (Exception,), {})
+        openai_module.APITimeoutError = type("FakeTimeoutError", (Exception,), {})
+        etf = SimpleNamespace(identity_id=uuid4())
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), \
+                patch.dict(sys.modules, {"openai": openai_module}), \
+                patch.object(explainer, "_load_cached", return_value=None), \
+                patch.object(explainer, "build_etf_context", return_value="ETF facts"):
+            with self.assertRaisesRegex(RuntimeError, "rejected OPENAI_API_KEY"):
+                explainer.generate_etf_explanation(self.db, etf)
 
     def test_load_script_imports_ishares_net_assets_idempotently(self):
         first_fund = self.fund(provider="iShares", currency="GBP")

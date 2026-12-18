@@ -127,7 +127,10 @@ def _store(db: Session, etf_id, text: str, model: str) -> datetime:
 def generate_etf_explanation(db: Session, etf: ETF, force: bool = False) -> Dict:
     """Return a cached explanation, or generate + cache a new one."""
     if not force:
-        cached = _load_cached(db, etf.identity_id)
+        try:
+            cached = _load_cached(db, etf.identity_id)
+        except Exception as exc:
+            raise RuntimeError("Could not read the cached AI Insight from the database.") from exc
         if cached is not None:
             return {"text": cached.text, "model": cached.model,
                     "generated_at": cached.generated_at.isoformat(), "cached": True}
@@ -136,19 +139,58 @@ def generate_etf_explanation(db: Session, etf: ETF, force: bool = False) -> Dict
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured on the server")
 
-    from openai import OpenAI
-    client = OpenAI(api_key=api_key)
+    try:
+        from openai import (
+            APIConnectionError,
+            APITimeoutError,
+            AuthenticationError,
+            OpenAI,
+            OpenAIError,
+            RateLimitError,
+        )
+    except ImportError as exc:
+        raise RuntimeError("The OpenAI client library is not installed on the server.") from exc
 
-    context = build_etf_context(db, etf)
-    response = client.chat.completions.create(
-        model=OPENAI_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"Facts about this ETF:\n\n{context}"},
-        ],
-        temperature=0.2,
-        max_tokens=600,
-    )
-    text = response.choices[0].message.content.strip()
-    generated_at = _store(db, etf.identity_id, text, OPENAI_MODEL)
+    try:
+        context = build_etf_context(db, etf)
+    except Exception as exc:
+        raise RuntimeError(f"Could not prepare ETF data for AI Insight ({type(exc).__name__}).") from exc
+
+    try:
+        client = OpenAI(api_key=api_key, timeout=45.0, max_retries=1)
+        response = client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": f"Facts about this ETF:\n\n{context}"},
+            ],
+            temperature=0.2,
+            max_tokens=600,
+        )
+    except AuthenticationError as exc:
+        raise RuntimeError("The AI provider rejected OPENAI_API_KEY. Check the server configuration.") from exc
+    except RateLimitError as exc:
+        raise RuntimeError("The AI provider rate limit or account quota was reached.") from exc
+    except (APIConnectionError, APITimeoutError) as exc:
+        raise RuntimeError("The AI provider could not be reached before the request timed out.") from exc
+    except OpenAIError as exc:
+        raise RuntimeError(f"The AI provider rejected the request ({type(exc).__name__}).") from exc
+    except Exception as exc:
+        raise RuntimeError(f"The AI provider request failed ({type(exc).__name__}).") from exc
+
+    try:
+        choices = getattr(response, "choices", None) or []
+        content = choices[0].message.content if choices else None
+    except Exception as exc:
+        raise RuntimeError(f"The AI provider returned an invalid response ({type(exc).__name__}).") from exc
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("The AI provider returned an empty explanation.")
+
+    try:
+        generated_at = _store(db, etf.identity_id, content.strip(), OPENAI_MODEL)
+    except Exception as exc:
+        db.rollback()
+        raise RuntimeError(f"The explanation was generated but could not be saved ({type(exc).__name__}).") from exc
+
+    text = content.strip()
     return {"text": text, "model": OPENAI_MODEL, "generated_at": generated_at.isoformat(), "cached": False}
