@@ -7,12 +7,14 @@ const knownCrossSiteApiHosts = new Set([
 ])
 
 export function getApiBaseUrl() {
-  const runtimeUrl = window.__ETF_RUNTIME_CONFIG__?.apiBaseUrl?.trim().replace(/\/+$/, '')
-  if (runtimeUrl) return runtimeUrl
+  const normalizeUrl = value => {
+    const url = value?.trim().replace(/\/+$/, '')
+    if (!url) return ''
+    const host = new URL(url, window.location.origin).hostname.toLowerCase()
+    return knownCrossSiteApiHosts.has(host) ? brandApiUrl : url
+  }
 
-  const configuredUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '')
-  if (!configuredUrl) return brandApiUrl
-
-  const configuredHost = new URL(configuredUrl, window.location.origin).hostname.toLowerCase()
-  return knownCrossSiteApiHosts.has(configuredHost) ? brandApiUrl : configuredUrl
+  return normalizeUrl(window.__ETF_RUNTIME_CONFIG__?.apiBaseUrl)
+    || normalizeUrl(import.meta.env.VITE_API_URL)
+    || brandApiUrl
 }
