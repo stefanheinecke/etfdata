@@ -15,7 +15,7 @@
       <div class="filters">
         <div>
           <label class="label">Search</label>
-          <input class="input" v-model="search" placeholder="ISIN or name…" />
+          <input class="input" v-model="search" placeholder="Fund name, ISIN, class name, currency…" />
         </div>
         <div>
           <label class="label">Provider</label>
@@ -39,14 +39,14 @@
           </select>
         </div>
         <div>
-          <label class="label">Currency</label>
+          <label class="label">Share-class currency</label>
           <select class="input" v-model="filterCurrency">
             <option value="">All</option>
             <option v-for="c in filterOptions.currencies" :key="c" :value="c">{{ c }}</option>
           </select>
         </div>
         <div>
-          <label class="label">Dividend Policy</label>
+          <label class="label">Distribution policy</label>
           <select class="input" v-model="filterDividendPolicy">
             <option value="">All</option>
             <option v-for="d in filterOptions.dividendPolicies" :key="d" :value="d">{{ d }}</option>
@@ -56,15 +56,11 @@
           <label class="label">Sort by</label>
           <div style="display:flex;gap:.35rem">
             <select class="input" v-model="sortKey" style="flex:1">
-              <option value="ticker">Ticker</option>
-              <option value="name">Name</option>
-              <option value="ter">TER</option>
+              <option value="name">Fund name</option>
               <option value="fund_size">Fund Size</option>
-              <option value="holdings_count">Number of Constituents</option>
               <option value="domicile">Domicile</option>
-              <option value="currency">Currency</option>
-              <option value="dividend_policy">Dividend Policy</option>
               <option value="benchmark">Benchmark</option>
+              <option value="provider">Provider</option>
             </select>
             <button class="btn btn-outline sort-dir-btn" @click="sortDir = sortDir === 'asc' ? 'desc' : 'asc'" :title="sortDir === 'asc' ? 'Ascending' : 'Descending'">
               {{ sortDir === 'asc' ? '↑' : '↓' }}
@@ -79,8 +75,8 @@
           <button class="btn btn-outline" @click="resetFilters" title="Clear filters">✕</button>
         </div>
       </div>
-      <div v-if="filteredETFs.length !== allETFs.length" style="margin-top:.75rem;font-size:.8rem;color:var(--text-muted)">
-        Showing {{ filteredETFs.length }} of {{ allETFs.length }} ETFs
+      <div v-if="filteredETFs.length !== explorerFunds.length" style="margin-top:.75rem;font-size:.8rem;color:var(--text-muted)">
+        Showing {{ filteredETFs.length }} of {{ explorerFunds.length }} funds
       </div>
     </div>
     <div v-if="error" class="error-box" style="margin-bottom:1.5rem">{{ error }}</div>
@@ -93,34 +89,28 @@
     </div>
     <div v-if="loading" class="loading"><div class="spinner"></div> Loading ETFs...</div>
     <div v-else-if="filteredETFs.length" class="etf-grid">
-      <div v-for="etf in paginatedETFs" :key="etf.id" class="etf-card"
-        :class="{ 'is-selected': selectedIds.includes(etf.id), 'is-disabled': !isEligible(etf) }"
-        :title="isEligible(etf) ? '' : ineligibleReason(etf)"
-        @click="isEligible(etf) && toggleETF(etf.id)">
+      <div v-for="fund in paginatedETFs" :key="fund.key" class="etf-card"
+        :class="{ 'is-selected': selectedIds.includes(fund.key), 'is-disabled': !isEligible(fund) }"
+        :title="isEligible(fund) ? '' : ineligibleReason(fund)"
+        @click="isEligible(fund) && toggleETF(fund)">
         <label class="etf-selection" @click.stop>
-          <input type="checkbox" v-model="selectedIds" :value="etf.id" :disabled="!isEligible(etf)"
-            :aria-label="'Select ' + etf.isin + ' — ' + etf.name" />
-          {{ !isEligible(etf) ? ineligibleReason(etf) : selectedIds.includes(etf.id) ? 'Selected' : 'Select for portfolio' }}
+          <input type="checkbox" v-model="selectedIds" :value="fund.key" :disabled="!isEligible(fund)"
+            :aria-label="'Select ' + fund.name + ' for portfolio exposure'" />
+          {{ !isEligible(fund) ? ineligibleReason(fund) : selectedIds.includes(fund.key) ? 'Selected' : 'Select for portfolio' }}
         </label>
         <div class="etf-card-top">
-          <div><span class="etf-ticker">{{ etf.isin }}</span><span v-if="etf.provider" class="badge" style="margin-left:.5rem">{{ etf.provider }}</span></div>
-          <span class="etf-ter">TER {{ etf.ter != null ? etf.ter + '%' : '—' }}</span>
+          <span v-if="fund.provider" class="badge">{{ fund.provider }}</span>
         </div>
-        <h3 class="etf-name" @click.stop="navigateToDetail(etf)" style="cursor:pointer" title="View ETF details">{{ etf.fund_name || etf.name }}</h3>
-        <span class="badge">{{ etf.asset_class || 'Unknown' }}</span>
-        <p v-if="!etf.equity_analytics_supported" class="analytics-availability">Equity holdings analysis unavailable for this asset class.</p>
-        <p class="etf-isin">{{ etf.isin || '' }}</p>
+        <h3 class="etf-name" @click.stop="navigateToDetail(fund.detailETF)" style="cursor:pointer" title="View ETF details">{{ fund.name }}</h3>
+        <span class="badge">{{ fund.asset_class || 'Unknown' }}</span>
+        <p v-if="!fund.equity_analytics_supported" class="analytics-availability">Equity holdings analysis unavailable for this asset class.</p>
         <div class="etf-meta">
-          <span v-if="etf.domicile">{{ etf.domicile }}</span><span v-if="etf.currency">{{ etf.currency }}</span>
-          <span v-if="etf.fund_size" :title="'Fund size in source currency (' + (etf.fund_size_currency || etf.currency || 'unknown') + ')'">{{ formatSize(etf.fund_size) }} {{ etf.fund_size_currency || etf.currency }}</span>
-          <span v-if="etf.fund_size_usd" title="Fund size in USD" style="color:var(--text-muted)">(≈ {{ formatSize(etf.fund_size_usd) }} USD)</span>
-          <span v-if="etf.dividend_policy" :class="etf.dividend_policy === 'Accumulating' ? 'badge-acc' : 'badge-dist'">{{ etf.dividend_policy === 'Accumulating' ? 'Acc' : 'Dist' }}</span>
+          <span v-if="fund.domicile">{{ fund.domicile }}</span>
+          <span v-if="fund.fund_currency">{{ fund.fund_currency }}</span>
+          <span v-if="fund.fund_size" :title="'Fund size in source currency (' + (fund.fund_size_currency || fund.fund_currency || 'unknown') + ')'">{{ formatSize(fund.fund_size) }} {{ fund.fund_size_currency || fund.fund_currency }}</span>
+          <span v-if="fund.fund_size_usd" title="Fund size in USD" style="color:var(--text-muted)">(≈ {{ formatSize(fund.fund_size_usd) }} USD)</span>
         </div>
-        <div class="etf-constituents" title="Number of holdings stored in the database for the latest available date. Historical snapshots are not added together.">
-          <span>Constituents in DB</span>
-          <strong>{{ (etf.holdings_count ?? 0).toLocaleString() }}</strong>
-        </div>
-        <div v-if="etf.replication_method" class="etf-replication">{{ etf.replication_method }}</div>
+        <div v-if="fund.replication_method" class="etf-replication">{{ fund.replication_method }}</div>
       </div>
     </div>
     <div v-if="!loading && filteredETFs.length" class="pagination">
@@ -146,7 +136,9 @@ import { etfService } from '../services/api.js'
 
 const allETFs = ref([])
 const selectedIds = ref([])
-const selectedETFs = computed(() => allETFs.value.filter(etf => selectedIds.value.includes(etf.id)))
+const selectedETFs = computed(() => explorerFunds.value
+  .filter(fund => selectedIds.value.includes(fund.key))
+  .map(fund => fund.portfolioETF))
 const loading = ref(false)
 const error = ref('')
 function handleStorage(event) {
@@ -162,12 +154,44 @@ const filterCurrency = ref('')
 const filterDividendPolicy = ref('')
 
 // Sort — defaults to constituent count so the most-covered ETFs surface first.
-const sortKey = ref('holdings_count')
+const sortKey = ref('fund_size')
 const sortDir = ref('desc')
 
 // Pagination (client-side, over the full fetched + filtered set)
 const currentPage = ref(1)
 const pageSize = 60
+
+const explorerFunds = computed(() => {
+  const grouped = new Map()
+  for (const etf of allETFs.value) {
+    const key = etf.fund_id || `identity:${etf.id}`
+    if (!grouped.has(key)) grouped.set(key, [])
+    grouped.get(key).push(etf)
+  }
+
+  return [...grouped].map(([key, classes]) => {
+    classes.sort((a, b) => String(a.isin || '').localeCompare(String(b.isin || '')))
+    const portfolioETF = classes.find(isEligible) || classes[0]
+    const fundData = classes.find(item => item.fund_name) || portfolioETF
+    return {
+      key,
+      classes,
+      portfolioETF,
+      detailETF: portfolioETF,
+      name: fundData.fund_name || 'Fund name unavailable',
+      provider: fundData.provider,
+      asset_class: fundData.asset_class,
+      equity_analytics_supported: classes.some(item => item.equity_analytics_supported),
+      domicile: fundData.domicile,
+      fund_currency: fundData.fund_currency,
+      fund_size: fundData.fund_size,
+      fund_size_currency: fundData.fund_size_currency,
+      fund_size_usd: fundData.fund_size_usd,
+      replication_method: fundData.replication_method,
+      benchmark: fundData.benchmark,
+    }
+  })
+})
 
 // Derive unique filter option lists from loaded data
 const filterOptions = computed(() => {
@@ -182,21 +206,27 @@ const filterOptions = computed(() => {
 })
 
 const filteredETFs = computed(() => {
-  let list = allETFs.value
+  let list = explorerFunds.value
 
   const q = search.value.trim().toLowerCase()
-  if (q) list = list.filter(e => e.isin?.toLowerCase().includes(q) || e.name?.toLowerCase().includes(q))
+  if (q) list = list.filter(fund => [
+    fund.name, fund.provider, fund.asset_class, fund.domicile, fund.fund_currency,
+    fund.benchmark, fund.replication_method,
+    ...fund.classes.flatMap(item => [
+      item.isin, item.name, item.currency, item.ter, item.dividend_policy,
+      item.hedged == null ? null : item.hedged ? 'hedged' : 'unhedged', item.wkn,
+    ]),
+  ].some(value => value != null && String(value).toLowerCase().includes(q)))
   if (filterProvider.value)        list = list.filter(e => e.provider === filterProvider.value)
   if (filterAssetClass.value)      list = list.filter(e => (e.asset_class || 'Unknown') === filterAssetClass.value)
   if (filterDomicile.value)        list = list.filter(e => e.domicile === filterDomicile.value)
-  if (filterCurrency.value)        list = list.filter(e => e.currency === filterCurrency.value)
-  if (filterDividendPolicy.value)  list = list.filter(e => e.dividend_policy === filterDividendPolicy.value)
+  if (filterCurrency.value)        list = list.filter(fund => fund.classes.some(item => item.currency === filterCurrency.value))
+  if (filterDividendPolicy.value)  list = list.filter(fund => fund.classes.some(item => item.dividend_policy === filterDividendPolicy.value))
 
   const key = sortKey.value
   const dir = sortDir.value === 'asc' ? 1 : -1
   // Fund size varies by ETF currency, so sort on the USD-normalized value instead
   const getVal = (e) => {
-    if (key === 'holdings_count') return Number(e.holdings_count ?? 0)
     if (key === 'fund_size') return e.fund_size_usd ?? e.fund_size ?? ''
     return e[key] ?? ''
   }
@@ -232,7 +262,7 @@ function resetFilters() {
   filterDomicile.value = ''
   filterCurrency.value = ''
   filterDividendPolicy.value = ''
-  sortKey.value = 'holdings_count'
+  sortKey.value = 'fund_size'
   sortDir.value = 'desc'
   currentPage.value = 1
 }
@@ -240,9 +270,14 @@ function resetFilters() {
 // Not selectable for Portfolio Exposure: equity analytics needs a supported
 // asset class and at least one stored holding for the latest snapshot.
 function isEligible(etf) {
+  if (Array.isArray(etf.classes)) return etf.classes.some(isEligible)
   return !!etf.equity_analytics_supported && !!etf.holdings_count
 }
 function ineligibleReason(etf) {
+  if (Array.isArray(etf.classes)) {
+    if (!etf.equity_analytics_supported) return 'Not selectable — equity holdings analysis unavailable for this asset class.'
+    return 'Not selectable — no constituents stored for any share class yet.'
+  }
   if (!etf.equity_analytics_supported) return 'Not selectable — equity holdings analysis unavailable for this asset class.'
   return 'Not selectable — no constituents stored in the database yet.'
 }
@@ -258,7 +293,7 @@ async function loadETFs() {
   try {
     const r = await etfService.getETFs(0, 5000)
     allETFs.value = r.data
-    const eligibleIds = new Set(allETFs.value.filter(isEligible).map(etf => etf.id))
+    const eligibleIds = new Set(explorerFunds.value.filter(isEligible).map(fund => fund.key))
     selectedIds.value = selectedIds.value.filter(id => eligibleIds.has(id))
     currentPage.value = 1
   } catch(e) {
@@ -268,14 +303,13 @@ async function loadETFs() {
   }
 }
 
-function toggleETF(id) {
-  if (selectedIds.value.includes(id)) {
-    selectedIds.value = selectedIds.value.filter(selectedId => selectedId !== id)
+function toggleETF(fund) {
+  if (selectedIds.value.includes(fund.key)) {
+    selectedIds.value = selectedIds.value.filter(selectedId => selectedId !== fund.key)
     return
   }
-  const etf = allETFs.value.find(item => item.id === id)
-  if (etf && !isEligible(etf)) return
-  selectedIds.value = [...selectedIds.value, id]
+  if (!isEligible(fund)) return
+  selectedIds.value = [...selectedIds.value, fund.key]
 }
 
 function useForPortfolio() {
