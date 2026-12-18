@@ -2,11 +2,11 @@ from datetime import date as date_type, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import and_, func
 
 from app.db.database import get_db
 from app.core.auth import verify_api_key
-from app.schemas import APIKey, ETFIdentity, ETFShareClass, FundSizeSnapshot, Holding
+from app.schemas import APIKey, ETFIdentity, ETFShareClass, FundSizeSnapshot, Holding, ShareClassSnapshot
 from app.models import ETFCreate, ETFResponse
 from app.api.utils import resolve_etf
 from app.services.fx_service import get_latest_rates_map, get_latest_rate
@@ -34,11 +34,11 @@ async def list_etfs(
     api_key: APIKey = Depends(verify_api_key)
 ):
     from app.services.etf_history import (
-        get_fund_size_snapshot,
-        get_share_class_snapshot,
+        as_of_date,
         list_etf_versions,
     )
     etfs = list_etf_versions(db, valid_date, provider=provider, limit=limit, offset=skip)
+    effective_date = as_of_date(valid_date)
 
     holdings_counts = {}
     if etfs:
@@ -53,10 +53,63 @@ async def list_etfs(
             .group_by(Holding.etf_id).all()
         )
 
-    fund_sizes = {
-        e.identity_id: get_fund_size_snapshot(db, e.identity_id, valid_date)
-        for e in etfs
-    }
+    fund_sizes = {}
+    class_snapshots = {}
+    if etfs:
+        fund_ids = {e.fund_id for e in etfs if e.fund_id is not None}
+        class_ids = {e.identity_id for e in etfs}
+
+        if fund_ids:
+            latest_fund_dates = (
+                db.query(
+                    FundSizeSnapshot.fund_id.label("fund_id"),
+                    func.max(FundSizeSnapshot.valid_date).label("valid_date"),
+                )
+                .filter(
+                    FundSizeSnapshot.fund_id.in_(fund_ids),
+                    FundSizeSnapshot.valid_date <= effective_date,
+                )
+                .group_by(FundSizeSnapshot.fund_id)
+                .subquery()
+            )
+            fund_sizes = {
+                snapshot.fund_id: snapshot
+                for snapshot in db.query(FundSizeSnapshot)
+                .join(
+                    latest_fund_dates,
+                    and_(
+                        FundSizeSnapshot.fund_id == latest_fund_dates.c.fund_id,
+                        FundSizeSnapshot.valid_date == latest_fund_dates.c.valid_date,
+                    ),
+                )
+                .all()
+            }
+
+        latest_class_dates = (
+            db.query(
+                ShareClassSnapshot.share_class_id.label("share_class_id"),
+                func.max(ShareClassSnapshot.valid_date).label("valid_date"),
+            )
+            .filter(
+                ShareClassSnapshot.share_class_id.in_(class_ids),
+                ShareClassSnapshot.valid_date <= effective_date,
+            )
+            .group_by(ShareClassSnapshot.share_class_id)
+            .subquery()
+        )
+        class_snapshots = {
+            snapshot.share_class_id: snapshot
+            for snapshot in db.query(ShareClassSnapshot)
+            .join(
+                latest_class_dates,
+                and_(
+                    ShareClassSnapshot.share_class_id == latest_class_dates.c.share_class_id,
+                    ShareClassSnapshot.valid_date == latest_class_dates.c.valid_date,
+                ),
+            )
+            .all()
+        }
+
     rates = get_latest_rates_map(db, {
         (e.currency or "").strip().upper()[:3]
         for e in etfs
@@ -69,10 +122,10 @@ async def list_etfs(
     results = []
     for e in etfs:
         resp = ETFResponse.model_validate(e)
-        snapshot = fund_sizes[e.identity_id]
+        snapshot = fund_sizes.get(e.fund_id)
         resp.fund_size = snapshot.fund_size if snapshot else None
         resp.fund_size_currency = (snapshot.currency or e.fund_currency or e.currency) if snapshot else None
-        class_snapshot = get_share_class_snapshot(db, e.identity_id, valid_date)
+        class_snapshot = class_snapshots.get(e.identity_id)
         resp.shares_outstanding = class_snapshot.shares_outstanding if class_snapshot else None
         resp.nav = float(class_snapshot.nav) if class_snapshot and class_snapshot.nav is not None else None
         resp.holdings_count = holdings_counts.get(e.identity_id, 0)

@@ -37,6 +37,7 @@ from app.services.etf_history import (
 )
 from app.services.performance_calculator import calculate_monthly_flows, calculate_monthly_fund_flows
 from app.load_script import load_fund_size_snapshots
+from app.api.routes.etfs import list_etfs
 from astra.smi_reconstruction import fetch_ishares_fund_size
 
 DAY = date(2026, 9, 8)
@@ -272,6 +273,25 @@ class AnalyticsDatabaseTests(unittest.TestCase):
         self.assertEqual(get_fund_size(self.db, current.identity_id, prior_date), 100)
         self.assertEqual(get_fund_size(self.db, current.identity_id, DAY - timedelta(days=1)), 100)
         self.assertEqual(get_fund_size(self.db, current.identity_id, DAY), 200)
+
+    def test_list_etfs_batches_snapshots_and_respects_as_of_date(self):
+        etf = self.fund()
+        upsert_fund_size(self.db, etf.identity_id, 100, DAY - timedelta(days=1), "USD")
+        upsert_fund_size(self.db, etf.identity_id, 200, DAY + timedelta(days=1), "USD")
+        upsert_share_class_snapshot(
+            self.db, etf.identity_id, DAY - timedelta(days=1), "USD", 10, 1.25, 100
+        )
+        upsert_share_class_snapshot(
+            self.db, etf.identity_id, DAY + timedelta(days=1), "USD", 20, 1.5, 200
+        )
+        self.db.flush()
+
+        results = asyncio.run(list_etfs(skip=0, limit=50, valid_date=DAY, db=self.db))
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].fund_size, 100)
+        self.assertEqual(results[0].shares_outstanding, 10)
+        self.assertEqual(results[0].nav, 1.25)
 
     def test_load_script_imports_ishares_net_assets_idempotently(self):
         first_fund = self.fund(provider="iShares", currency="GBP")
